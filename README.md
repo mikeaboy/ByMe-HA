@@ -1,18 +1,30 @@
-# ByMe-HA
+# ByMe-HA · 隔離測試版
 
-這是 v0.8 第一階段的通訊原型。三個元件分開打包，避免聊天服務取得更新或模型登入憑證。此版本僅供本機測試，尚未提供可安裝的 HA App。
+這個開發分支只處理合成資料。請勿接入正式 Tunnel 或匯入真實住戶。三個 App 使用 ARM64 映像，預設手動啟動。尚未經 Supervisor 安裝驗收。
 
-- `server` 提供單一擁有者的私聊及群組訊息同步。資料庫只供測試，請勿匯入真實資料。
-- `updater` 檢查私人 GitHub 的最新正式發行版，只產生更新通知。
-- `codex_worker` 定義正式住戶及 HA 優先、Mac 備援的選擇規則。此階段不啟動模型。
+| 目錄 | 已實作 | 尚未啟用 |
+|---|---|---|
+| `server` | 容器內本機 MCP、OAuth、裝置配對、SQLite、手機 PWA、測試私聊轉送 | 對外 TLS、正式授權、群組 AI、正式附件與通知 |
+| `updater` | 每日檢查穩定版，記錄待確認版本與日誌 | 真實私人版本查詢、介面通知、下載、簽章及安裝 |
+| `codex_worker` | 單次 ARM64 CLI 參數檢查、HA 優先的選擇規則 | 模型登入、隔離驗證、正式派送與 Mac 備援串接 |
+| `migration` | 已準備檔案的 AES-GCM 封裝及獨立還原測試 | 鑰匙圈解鎖、跨主機移轉及正式資料匯入 |
 
-在本目錄使用 Python 3.11 以上版本執行 `python3 -B -m unittest discover -s tests -v`。跨專案驗證方式見 Client 的 `docs/V08.md`。
+測試服務只監聽容器內隨機 loopback 連接埠。正式網站與 HA 不會因此開放。Server 不取得 HA 管理權限。設備白名單、敏感操作單次核准、指定事件過濾與 REST 轉接器僅接受測試注入。正式啟用前須綁定已驗證的住戶和擁有者身分，完成 WebSocket 訂閱及核准介面。
 
-## 部署前的必要驗證
+## 驗證
 
-1. 在獨立測試環境確認 ARM64 映像、資料加密、備份還原、TLS、逐裝置配對及撤銷。正式版不可直接公開此測試 HTTP 服務。
-2. 以 Mac 遷移工具匯出現存資料，核對住戶、私聊、群組設定、附件雜湊及工作日誌。舊版已消失的群組暫存內容無法復原。匯入後保留群組訊息直到使用者刪除。
-3. 保留 MCP 主機、路徑與 OAuth 識別，驗證有效授權、訂閱續期及到期處理。切換前停止舊通道，回退前先保存新增訊息。禁止同時啟用兩個正式寫入端。
-4. HA 事件只送給指定住戶。設備與動作預設拒絕，白名單一般操作可直接執行，敏感操作須由擁有者確認設備、參數與有效期限。模型不得持有管理憑證。
-5. Codex 使用既有 ChatGPT 訂閱，通過隔離、登入、資源及圖文測試才啟用。Mac 備援須沿用隔離限制。逾時不得重送給第二個執行端。
-6. 更新服務獨立保存限定此 Repo 的唯讀授權。安裝前須確認版本、驗證簽章並備份。正式版需排程、通知、試裝和回退演練。
+使用 Python 3.12。在根目錄執行 `python3 -B -m unittest discover -s tests`。加密還原測試另需 `migration/requirements.txt` 中的套件，再執行 `python3 -B -m unittest migration.test_restore`。Mac 與手機驗收見 ByMe 開發分支的 `docs/V08.md`。
+
+```sh
+docker build --platform linux/arm64 -t byme-server:stage2 server
+docker build --platform linux/arm64 -t byme-updater:stage2 updater
+docker build --platform linux/arm64 -t byme-codex:stage2 codex_worker
+docker run --platform linux/arm64 --rm --network none --read-only --tmpfs /tmp --tmpfs /home/node:uid=1000,gid=1000,mode=0700 --cap-drop ALL --security-opt no-new-privileges byme-codex:stage2
+```
+
+## 正式切換條件
+
+- 不在 Git 網址放權杖。使用限此 Repo 的唯讀授權，更新器遇到 HTTP 錯誤即停。沒有版本或權杖時不發請求。確認指定版本及簽章、備份並驗證回退後才可安裝。
+- 先保留目前 Mac 原始資料。逐戶核對身分、通道、群組成員、訊息與附件、工作日誌及授權。舊版已消失的群組暫存內容無法復原。還原工具只接受新目錄，失敗時不得採用沒有 VERIFIED 標記的結果。封裝金鑰需透過獨立安全通道保管。測試快取與解包目錄尚未提供靜態加密。
+- 驗證 TLS、裝置撤銷、備份復原、OAuth 更新與訂閱期限。禁止兩個正式寫入端同時上線。切換後需保存增量資料，回退前先核對差異。
+- 確認 ARM64 實機資源、CLI 登入及隔離能力。禁止將模型輸出直接當作管理指令，禁止在結果不明時重送到備援端。

@@ -1,0 +1,39 @@
+"""Relay direct messages for one resident without reading other rooms."""
+import sqlite3
+import time
+from contextlib import closing
+from . import mcp
+
+
+class Relay:
+    def __init__(self, store, session, room, transport):
+        self.store, self.session, self.room, self.transport = store, session, room, transport
+        if not room.startswith("direct:"):
+            raise ValueError("direct rooms only")
+        with closing(sqlite3.connect(store)) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS dispatch(id TEXT PRIMARY KEY, state TEXT)")
+
+    def tick(self):
+        with closing(sqlite3.connect(self.session)) as src, closing(sqlite3.connect(self.store)) as db:
+            with db:
+                for mid, body in src.execute("SELECT id,body FROM inbox WHERE kind='chat'"):
+                    db.execute("INSERT INTO messages(id,room,body) SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=?)",
+                               ("reply:"+self.room+":"+mid, self.room, body, "reply:"+self.room+":"+mid))
+            if src.execute("SELECT count(*) FROM subs WHERE expires>?", (time.time(),)).fetchone()[0] != 1:
+                return
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                item = db.execute("""SELECT id,body FROM messages WHERE room=? AND id NOT LIKE 'reply:%'
+                    AND NOT EXISTS(SELECT 1 FROM dispatch WHERE dispatch.id=messages.id)
+                    ORDER BY seq LIMIT 1""", (self.room,)).fetchone()
+                if not item:
+                    return
+                mid, body = item
+                db.execute("INSERT INTO dispatch VALUES(?, 'pending')", (mid,))
+            # Never automatically replay a pending operation after an ambiguous failure.
+            try:
+                state = mcp.send(self.session, body, self.transport)
+            except (ValueError, sqlite3.Error):
+                state = "未確認送達"
+            with db:
+                db.execute("UPDATE dispatch SET state=? WHERE id=?", (state,mid))

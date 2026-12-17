@@ -1,0 +1,10 @@
+name: ByMe server (test)
+slug: byme_server
+description: ByMe v0.8 isolated development service
+version: "0.8.0-dev.2"
+arch: [aarch64]
+startup: application
+boot: manual
+init: false
+options: {}
+schema: {}

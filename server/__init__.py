@@ -1,4 +1,5 @@
 """Local protocol prototype. Bind only to loopback."""
+from pathlib import Path
 import hmac
 import json
 import sqlite3
@@ -6,10 +7,13 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from uuid import UUID
+from .chat_content import text_only
+from .devices import Devices
 
 
 def make_server(path, devices, rooms):
-    if not devices or any(not t.isascii() or len(t) < 32 for t in devices):
+    persistent = isinstance(devices, Devices)
+    if not persistent and (not devices or any(not t.isascii() or len(t) < 32 for t in devices)):
         raise ValueError("invalid test credentials")
     with closing(sqlite3.connect(path)) as db:
         db.execute("""CREATE TABLE IF NOT EXISTS messages(
@@ -17,6 +21,10 @@ def make_server(path, devices, rooms):
             id TEXT UNIQUE NOT NULL, room TEXT NOT NULL, body TEXT NOT NULL)""")
 
     class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            self.request.settimeout(10)
+            super().setup()
+
         def log_message(self, *args):
             pass
 
@@ -30,11 +38,38 @@ def make_server(path, devices, rooms):
             self.wfile.write(data)
 
         def handle_messages(self):
-            header = self.headers.get("Authorization", "")
-            if not header.isascii() or not any(
-                hmac.compare_digest(header, "Bearer " + token) for token in devices
-            ):
+            assets = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+                      "/style.css": ("style.css","text/css"), "/sw.js": ("sw.js","text/javascript"),
+                      "/icon.svg": ("icon.svg", "image/svg+xml"),
+                      "/manifest.webmanifest": ("manifest.webmanifest","application/manifest+json")}
+            if self.command == "GET" and self.path in assets:
+                name, mime = assets[self.path]
+                data = (Path(__file__).parent / "web" / name).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", mime + "; charset=utf-8")
+                self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if self.command == "POST" and len(self.headers.get_all("Content-Length", [])) != 1:
+                return self.respond(400, {})
+            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Authorization", [])) != 1:
+                return self.respond(400, {})
+            header = self.headers["Authorization"]
+            if not header.isascii() or not header.startswith("Bearer "):
                 return self.respond(401, {})
+            token = header[7:]
+            if persistent and self.command == "POST" and self.path == "/v1/pair":
+                issued = devices.redeem(token)
+                return self.respond(200 if issued else 401, issued or {})
+            valid = devices.valid(token) if persistent else any(
+                hmac.compare_digest(token, item) for item in devices)
+            if not valid:
+                return self.respond(401, {})
+            if self.command == "GET" and self.path == "/v1/rooms":
+                return self.respond(200, rooms if isinstance(rooms, dict) else {k:k for k in rooms})
             url = urlsplit(self.path)
             if url.path != "/v1/messages":
                 return self.respond(404, {})
@@ -56,6 +91,7 @@ def make_server(path, devices, rooms):
                 mid, room, body = msg["id"], msg["room"], msg["body"]
                 if not all(isinstance(v, str) for v in msg.values()) or not body.strip():
                     return self.respond(400, {})
+                text_only(body)
                 if room not in rooms or str(UUID(mid)) != mid:
                     return self.respond(400, {})
                 db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",

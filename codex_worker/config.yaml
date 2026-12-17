@@ -1,0 +1,10 @@
+name: ByMe codex_worker (test)
+slug: byme_codex_worker
+description: ByMe v0.8 isolated development service
+version: "0.8.0-dev.2"
+arch: [aarch64]
+startup: once
+boot: manual
+init: false
+options: {}
+schema: {}
