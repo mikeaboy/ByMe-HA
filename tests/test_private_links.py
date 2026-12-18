@@ -120,7 +120,12 @@ class PrivateLinks(unittest.TestCase):
                     send("other group",outside)
                     isolated=p.events[key2].get(timeout=4)
                     self.assertTrue(p.events[key].empty())
-                    p.tool(key2,"read_message",id=isolated)
+                    def header(result):
+                        return json.loads(result["content"][0]["text"].split("\n")[1])
+                    bc=header(p.tool(key2,"read_message",id=isolated))
+                    self.assertEqual(bc["members"],["B","C"])
+                    self.assertEqual(bc["subscribed_at_send"],["B"])
+                    self.assertEqual(bc["you"],"B")
                     p.tool(key2,"send_message",reply_to=isolated,text="BC only")
                     p.http("/v1/messages",json.dumps(dict(room=group,body="legacy",id=str(uuid4()))),{"Authorization":"Bearer "+token,"Content-Type":"application/json"})
                     post=dict(room=group,body=media.pack("group question",media.file_data("a.txt",b"abc"*30000)),id=str(uuid4()))
@@ -131,7 +136,13 @@ class PrivateLinks(unittest.TestCase):
                     self.assertTrue(p.events[first].empty() and p.events[last].empty())
                     self.assertEqual(api("directory")["live"][group]["cap"],10)
                     time.sleep(.2)
-                    text=str(p.tool(first,"read_message",id=event))
+                    result=p.tool(first,"read_message",id=event)
+                    ab=header(result)
+                    self.assertEqual(ab["members"],["A","B"])
+                    self.assertEqual(ab["subscribed_at_send"],["A","B"])
+                    self.assertEqual(ab["you"],"A")
+                    self.assertNotIn("direct:",str(ab))
+                    text=str(result)
                     live=api("directory")["live"][group]
                     self.assertIn("已讀取",str(live))
                     self.assertIn("group question",text)
@@ -146,7 +157,10 @@ class PrivateLinks(unittest.TestCase):
                         self.assertNotIn(secret,text)
                     self.assertTrue(p.events[last].empty())
                     p.tool(first,"send_file",reply_to=event,caption="first answer",filename="notes.txt",encoding="utf8",data="file reply")
-                    text=str(p.tool(last,"read_message",id=event2))
+                    result=p.tool(last,"read_message",id=event2)
+                    self.assertEqual(header(result)["members"],ab["members"])
+                    self.assertEqual(header(result)["you"],"B")
+                    text=str(result)
                     self.assertIn("first answer",text)
                     self.assertIn("首次回覆",text)
                     self.assertNotIn("[[PASS]]",text)
@@ -312,3 +326,26 @@ class ReplyBudget(unittest.TestCase):
                     self.assertFalse(turns.publish(db,key,event,str(n)))
                 self.assertEqual(db.execute("SELECT used FROM discussions").fetchone()[0],10)
                 self.assertFalse(db.execute("SELECT 1 FROM group_turns").fetchone())
+
+    def test_lounge_roster_updates_before_first_reply(self):
+        import sqlite3
+        from contextlib import closing
+        from server import group_turns as turns
+        with closing(sqlite3.connect(":memory:")) as db,db:
+            turns.install(db)
+            db.executescript("""
+                CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT,room TEXT,body TEXT);
+                CREATE TABLE cards(room TEXT,name TEXT);
+                CREATE TABLE circles(room TEXT,name TEXT);
+                INSERT INTO cards VALUES('one','蝦米'),('two','Nakul'),('three','安靜住戶');
+                INSERT INTO messages VALUES(1,'post','group:room','誰在群裡？');
+            """)
+            turns.enqueue(db,"group:room",1,{"one","two"})
+            mid=db.execute("SELECT event FROM group_turns WHERE member='one'").fetchone()[0]
+            def roster():
+                text=turns.context(db,"group:room",0,1,"蝦米",mid)
+                return json.loads(text.split("\n")[1])
+            self.assertEqual(set(roster()["members"]),{"蝦米","Nakul","安靜住戶"})
+            self.assertEqual(set(roster()["subscribed_at_send"]),{"蝦米","Nakul"})
+            db.execute("DELETE FROM cards WHERE room='two'")
+            self.assertNotIn("Nakul",str(roster()))
