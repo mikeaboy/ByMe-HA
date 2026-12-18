@@ -112,7 +112,7 @@ class Subscriptions:
             db.execute("ATTACH DATABASE ? AS saved",(str(link.archive),))
             for table in ("inbox","msg","kinds","saved.direct","saved.notices","saved.work_journal"):
                 db.execute("DELETE FROM "+table)
-            db.execute("DELETE FROM trace WHERE op IN ('read','replied','created_chat','created_group','group_timeout','group_failed','notice')")
+            db.execute("DELETE FROM trace WHERE op IN ('group_read','reply_rejected','late_reply','group_no_reply','group_unread','read','replied','created_chat','created_group','group_timeout','group_failed','notice')")
             link.guard.reset_inbox=True
 
     def active(self,link):

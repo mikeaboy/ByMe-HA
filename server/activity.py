@@ -8,7 +8,8 @@ import time
 
 PHASES={"started":"開始工作","progress":"處理中","finished":"已完成"}
 EVENTS={"verified":"訂閱成功","renewed":"訂閱續期","unsubscribed":"取消訂閱",
-        "verification_failed":"訂閱驗證失敗","created_chat":"準備派送私訊","created_group":"輪到群聊發言","group_timeout":"群聊回覆逾時","group_failed":"群聊派送失敗","read":"已讀取",
+        "verification_failed":"訂閱驗證失敗","created_chat":"準備派送私訊","created_group":"輪到群聊發言","group_timeout":"群聊回覆逾時","group_unread":"群聊未讀取（逾時）","group_no_reply":"群聊已讀未回覆（逾時）","group_failed":"群聊派送失敗","read":"已讀取",
+        "reply_rejected":"回覆遭拒，請核對事件 ID 或重複回覆","late_reply":"回覆晚於群聊期限","group_read":"群聊已讀取","group_replied":"群聊已回覆",
         "replied":"已回覆","notice":"發出通知"}
 
 
@@ -26,7 +27,7 @@ def entries(link):
     items=[(at,PHASES[phase],text) for at,phase,text in read(link.archive,
         "SELECT at,phase,summary FROM work_journal ORDER BY at DESC LIMIT ?",(n,)) if phase in PHASES]
     args=tuple(EVENTS)
-    sql="SELECT at,op FROM trace WHERE op IN ("+",".join("?"*len(args))+") ORDER BY rowid DESC LIMIT ?"
+    sql="SELECT at,CASE WHEN op IN ('read','replied') AND EXISTS (SELECT 1 FROM kinds WHERE id=trace.ref AND kind='group') THEN 'group_'||op ELSE op END FROM trace WHERE op IN ("+",".join("?"*len(args))+") ORDER BY rowid DESC LIMIT ?"
     for stamp,op in read(link.path,sql,(*args,n)):
         items.append((datetime.fromisoformat(stamp.replace("Z","+00:00")).timestamp(),EVENTS[op],""))
     return sorted(items,reverse=True)
@@ -56,7 +57,7 @@ def history(directory,room):
 def current(link, now, event=None):
     """Return a label and timestamp only. A webhook receipt is not a model read."""
     labels={"created_chat":"派送中","created_group":"派送中","read":"已讀取","replied":"已回覆",
-            "notice":"已發通知","group_timeout":"群聊回覆逾時","group_failed":"群聊派送失敗"}
+            "notice":"已發通知","group_timeout":"群聊回覆逾時","group_unread":"群聊未讀取（逾時）","group_no_reply":"群聊已讀未回覆（逾時）","group_failed":"群聊派送失敗"}
     query="SELECT at,op FROM trace WHERE (op IN ("+",".join("?"*len(labels))+") OR op LIKE 'webhook_%')"
     args=tuple(labels)
     if event:
@@ -69,11 +70,19 @@ def current(link, now, event=None):
         raw,op=rows[0]
         stamp=datetime.fromisoformat(raw.replace("Z","+00:00")).timestamp()
         label=labels.get(op,"等待讀取" if op.startswith("webhook_2") else "派送未確認")
+    if event and rows and op.startswith("webhook_"):
+        actions=read(link.path,"SELECT at,op FROM trace WHERE ref=? AND op IN ('read','replied') ORDER BY rowid DESC LIMIT 1",(event,))
+        if actions:
+            raw,op=actions[0]
+            stamp=datetime.fromisoformat(raw.replace("Z","+00:00")).timestamp()
+            label=labels[op]
     if not event:
         jobs=read(link.archive,"SELECT at,phase FROM work_journal ORDER BY rowid DESC LIMIT 1")
         if jobs and jobs[0][0]>stamp:
             stamp,phase=jobs[0]
             label="已完成" if phase=="finished" else "處理中"
+    if stamp and now-stamp>=30 and label.startswith("群聊"):
+        return dict(label="待命中",at=None)
     if stamp and now-stamp>=90 and label in ("等待讀取","處理中","派送中","已讀取"):
         label="暫無新進度"
     return dict(label=label,at=stamp or None)
@@ -93,7 +102,7 @@ def live(links,states):
                 label="等待訂閱" if authorized else "等待授權"
             result[key]=dict(label=label,at=None)
     detail={}
-    for room,key,status in read(links.store,"SELECT room,member,status FROM turn_results"):
+    for room,key,status in read(links.store,"SELECT room,member,status FROM turn_results WHERE ended>?",(now-30,)):
         if key in links.directory.rooms:
             detail.setdefault(room,[]).append(links.directory.rooms[key]+" "+status)
     for room,key in read(links.store,"SELECT room,member FROM group_turns t WHERE deadline IS NULL AND seq=(SELECT seq FROM group_turns s WHERE s.room=t.room ORDER BY n LIMIT 1) ORDER BY n"):

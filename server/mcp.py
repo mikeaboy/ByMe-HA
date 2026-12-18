@@ -330,7 +330,15 @@ class Probe:
                         (row[1] is not None and row[1]!=reply) or
                         not q("SELECT 1 FROM trace WHERE op='read' AND ref=?",(mid,)).fetchone()):
                         self.db.rollback()
+                        if self.private:
+                            self.log("reply_rejected")
+                            return dict(isError=True,content=[dict(type="text",text="Reply rejected. Use the exact id from read_message as reply_to, not a transcript number. Do not replace an existing answer.")])
                         return dict(isError=True,content=[dict(type="text",text="Mismatch")])
+                    if row[2]=="group" and row[1] is None and q(
+                            "SELECT 1 FROM trace WHERE ref=? AND op IN ('group_unread','group_no_reply','group_failed')",(mid,)).fetchone():
+                        self.db.rollback()
+                        self.log("late_reply",mid)
+                        return dict(isError=True,content=[dict(type="text",text="Group turn expired. Do not retry or send privately.")])
                     if row[1] is None:
                         q("UPDATE msg SET answer=? WHERE id=?",(reply,mid))
                         if row[2]=="group":

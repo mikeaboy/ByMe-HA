@@ -126,6 +126,11 @@ class PrivateLinks(unittest.TestCase):
                     self.assertEqual(live["member"],"direct:"+first)
                     self.assertEqual(live["label"],"已讀取")
                     self.assertIn("group question",text)
+                    self.assertIn(event,text)
+                    self.assertNotIn("reply_to_seq",text)
+                    self.assertIn("群聊已讀取",[e["phase"] for e in history("direct:"+first)])
+                    self.assertTrue(p.tool(first,"send_message",reply_to="123",text="invalid")["isError"])
+                    self.assertTrue(any(e["phase"].startswith("回覆遭拒") for e in history("direct:"+first)))
                     self.assertIn("abc"*30000,text)
                     self.assertIn("排隊中",live["detail"])
                     for secret in ("other group","hidden","hello","legacy"):
@@ -170,10 +175,24 @@ class PrivateLinks(unittest.TestCase):
                         db.execute("UPDATE group_turns SET deadline=1 WHERE event=?",(skipped,))
                     next_key=key if missed==key2 else key2
                     turn=p.events[next_key].get(timeout=4)
-                    self.assertIn("逾時",api("directory")["live"][group]["detail"])
+                    self.assertIn("未讀取（逾時）",api("directory")["live"][group]["detail"])
+                    self.assertIn("群聊未讀取（逾時）",[e["phase"] for e in history("direct:"+missed)])
+                    p.tool(missed,"read_message",id=skipped)
+                    self.assertTrue(p.tool(missed,"send_message",reply_to=skipped,text="late")["isError"])
+                    self.assertIn("回覆晚於群聊期限",[e["phase"] for e in history("direct:"+missed)])
                     content=p.tool(next_key,"read_message",id=turn)["content"]
                     self.assertEqual(len(content),1)
                     self.assertIn("timeout round",content[0]["text"])
+                    # First read just before the original deadline must still allow a reply.
+                    with closing(sqlite3.connect(links.store)) as db,db:
+                        db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(time.time()-.1,turn))
+                        db.execute("UPDATE turn_results SET ended=? WHERE room=?",(time.time()-31,group))
+                    time.sleep(.9)
+                    live=api("directory")["live"][group]
+                    self.assertEqual(live["label"],"已讀取")
+                    self.assertNotIn("逾時",live.get("detail",""))
+                    with closing(sqlite3.connect(links.store)) as db:
+                        self.assertGreater(db.execute("SELECT deadline FROM group_turns WHERE event=?",(turn,)).fetchone()[0],time.time()+80)
                     p.tool(next_key,"send_message",reply_to=turn,text="take over")
                     time.sleep(.8)
                     self.assertIn("take over",api("messages?after=0")[-1]["body"])
