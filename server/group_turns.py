@@ -139,7 +139,7 @@ def advance(links,job):
                 db.execute("INSERT OR REPLACE INTO turn_results VALUES(?,?,?,?,?)",(room,seq,key,status,time.time()))
         if not link or key not in members(db,room) or key not in links.directory.rooms:
             return done()
-        with link.access:
+        with link.guard.deliveries.sending():
             if not db.execute("SELECT 1 FROM group_turns WHERE event=?",(mid,)).fetchone():return
             if link.guard.stopped or not links.active(link):return done()
             floor=links.floor(key)
@@ -147,17 +147,24 @@ def advance(links,job):
             actor=links.directory.rooms[key]
             if deadline:
                 if time.time()>=deadline:
-                    # Use the first read only. Polling or repeated reads cannot extend a turn.
-                    with closing(sqlite3.connect(link.path)) as src:
-                        first=src.execute("SELECT at FROM trace WHERE ref=? AND op='read' ORDER BY rowid LIMIT 1",(mid,)).fetchone()
-                    if first:
-                        until=datetime.fromisoformat(first[0].replace("Z","+00:00")).timestamp()+90
-                        if until>deadline and time.time()<until:
-                            with db:
-                                db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(until,mid))
-                            return
-                    log_failure(link,"group_no_reply" if first else "group_unread",mid)
-                    done("已讀未回覆（逾時）" if first else "未讀取（逾時）")
+                    with link.access:
+                        if not db.execute("SELECT 1 FROM group_turns WHERE event=?",(mid,)).fetchone():return
+                        # Use the first read only. Polling or repeated reads cannot extend a turn.
+                        with closing(sqlite3.connect(link.path)) as src:
+                            first=src.execute("SELECT at FROM trace WHERE ref=? AND op='read' ORDER BY rowid LIMIT 1",(mid,)).fetchone()
+                        if first:
+                            until=datetime.fromisoformat(first[0].replace("Z","+00:00")).timestamp()+90
+                            if until>deadline and time.time()<until:
+                                with db:
+                                    db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(until,mid))
+                                return
+                        with closing(sqlite3.connect(link.path)) as src:
+                            attempt=src.execute("""SELECT op FROM trace WHERE ref=? AND op IN
+                                ('reply_attempt','reply_invalid','reply_storage','reply_rejected') ORDER BY rowid DESC LIMIT 1""",(mid,)).fetchone()
+                        label={"reply_attempt":"回覆未完成","reply_invalid":"回覆格式錯誤",
+                               "reply_storage":"回覆寫入失敗","reply_rejected":"回覆遭拒"}.get(attempt[0] if attempt else None,"已讀，未收到對應回覆請求")
+                        log_failure(link,"group_no_reply" if first else "group_unread",mid)
+                        done(label+"（逾時）" if first else "未讀取（逾時）")
                 return
             body=context(db,room,floor,seq,actor,mid)
             with db:

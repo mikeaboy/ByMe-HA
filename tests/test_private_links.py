@@ -37,7 +37,17 @@ class PrivateLinks(unittest.TestCase):
                 p=PublicPeer([SimpleNamespace(key=key)])
                 p.host=host
                 p.rpc=server
-                links=Subscriptions(directory,host,p.receive)
+                block=threading.Event()
+                resume=threading.Event()
+                blocked=threading.Event()
+                def transport(url,body,headers):
+                    result=p.receive(url,body,headers)
+                    if block.is_set() and url==p.urls[key2]:
+                        block.clear()
+                        blocked.set()
+                        resume.wait(7)
+                    return result
+                links=Subscriptions(directory,host,transport)
                 worker=threading.Thread(target=server.serve_forever,args=(.02,))
                 worker.start()
                 try:
@@ -209,9 +219,45 @@ class PrivateLinks(unittest.TestCase):
                     self.assertNotIn("逾時",live.get("detail",""))
                     with closing(sqlite3.connect(links.store)) as db:
                         self.assertGreater(db.execute("SELECT deadline FROM group_turns WHERE event=?",(turn,)).fetchone()[0],time.time()+80)
-                    p.tool(next_key,"send_message",reply_to=turn,text="take over")
+                    # One resident can respond in a group even during a stalled DM delivery.
+                    block.set()
+                    send("private stall",other)
+                    private_event=p.events[next_key].get(timeout=4)
+                    self.assertTrue(blocked.wait(1))
+                    try:
+                        self.assertIn("timeout round",str(p.tool(next_key,"read_message",id=turn)))
+                        self.assertNotIn("isError",p.tool(next_key,"send_message",reply_to=turn,text="take over"))
+                        self.assertFalse(resume.is_set())
+                    finally:resume.set()
+                    self.assertIn("private stall",str(p.tool(next_key,"read_message",id=private_event)))
                     time.sleep(.8)
                     self.assertIn("take over",api("messages?after=0")[-1]["body"])
+                    # Standalone group, no concurrent private message. Age reads instead of waiting.
+                    from server import mcp
+                    send("isolated",group)
+                    ids={k:p.events[k].get(timeout=4) for k in (key,key2)}
+                    for k,mid in ids.items():
+                        p.tool(k,"read_message",id=mid)
+                        session=links.links["direct:"+k].path
+                        with closing(sqlite3.connect(session)) as db,db:
+                            db.execute("UPDATE trace SET at=? WHERE op='read' AND ref=?",(mcp.iso(time.time()-100),mid))
+                    bad=p.call(key,"tools/call",dict(name="send_message",arguments=dict(reply_to=ids[key],text="")))
+                    self.assertIn("error",bad)
+                    with closing(sqlite3.connect(links.store)) as db,db:
+                        db.execute("UPDATE group_turns SET deadline=1 WHERE room=?",(group,))
+                    time.sleep(.85)
+                    detail=api("directory")["live"][group]["detail"]
+                    self.assertIn("回覆格式錯誤",detail)
+                    self.assertIn("未收到對應回覆請求",detail)
+                    send("write failure",group)
+                    for k in (key,key2):
+                        event=p.events[k].get(timeout=4)
+                        p.tool(k,"read_message",id=event)
+                        if k==key:
+                            with patch("server.group_turns.publish",side_effect=sqlite3.OperationalError("test")):
+                                self.assertTrue(p.tool(k,"send_message",reply_to=event,text="retry")["isError"])
+                            self.assertIn("回覆寫入失敗",[e["phase"] for e in history(room)])
+                        p.tool(k,"send_message",reply_to=event,text="retry" if k==key else "[[PASS]]")
                     limit(7)
                     links.close()
                     links=Subscriptions(directory,host,p.receive)

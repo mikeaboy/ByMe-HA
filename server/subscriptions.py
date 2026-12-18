@@ -1,5 +1,5 @@
 """Opt-in, per-card OAuth and verified event delivery on the existing tunnel."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 import secrets
 import shutil
@@ -10,6 +10,36 @@ import time
 from . import mcp, activity, group_turns
 from .bridge import Relay
 from .residents import Binding, Resident
+
+
+class DeliveryGate:
+    """Concurrent outbound work. Drain deliveries before clearing or removing a resident."""
+    def __init__(self):
+        self.condition=threading.Condition()
+        self.count=0
+        self.paused=False
+
+    @contextmanager
+    def sending(self):
+        with self.condition:
+            self.condition.wait_for(lambda:not self.paused)
+            self.count+=1
+        try:yield
+        finally:
+            with self.condition:
+                self.count-=1
+                self.condition.notify_all()
+
+    @contextmanager
+    def drain(self):
+        with self.condition:
+            self.paused=True
+            try:
+                self.condition.wait_for(lambda:self.count==0)
+                yield
+            finally:
+                self.paused=False
+                self.condition.notify_all()
 
 
 class Subscriptions:
@@ -55,6 +85,7 @@ class Subscriptions:
             else:
                 probe.db.execute("DELETE FROM subs")
                 probe.db.execute("DELETE FROM saved.renewals")
+        guard.deliveries=DeliveryGate()
         link=Binding(guard,path,archive,route,self.transport)
         self.links[room]=link
         for uri in (route,guard.meta,guard.auth_meta,
@@ -93,7 +124,7 @@ class Subscriptions:
         link=self.links.get(room)
         if not link:
             return
-        with link.access:
+        with link.guard.deliveries.drain(), link.access:
             link.guard.revoke()
             with closing(sqlite3.connect(self.store)) as db, db:
                 activity.archive(db,room,link)
@@ -108,11 +139,11 @@ class Subscriptions:
     def clear_messages(self,room):
         link=self.links.get(room)
         if not link:return
-        with link.access, closing(sqlite3.connect(link.path)) as db, db:
+        with link.guard.deliveries.drain(), link.access, closing(sqlite3.connect(link.path)) as db, db:
             db.execute("ATTACH DATABASE ? AS saved",(str(link.archive),))
             for table in ("inbox","msg","kinds","saved.direct","saved.notices","saved.work_journal"):
                 db.execute("DELETE FROM "+table)
-            db.execute("DELETE FROM trace WHERE op IN ('group_pass','group_read','reply_rejected','late_reply','group_no_reply','group_unread','read','replied','created_chat','created_group','group_timeout','group_failed','notice')")
+            db.execute("DELETE FROM trace WHERE op IN ('reply_attempt','reply_invalid','reply_storage','reply_closed','group_pass','group_read','reply_rejected','late_reply','group_no_reply','group_unread','read','replied','created_chat','created_group','group_timeout','group_failed','notice')")
             link.guard.reset_inbox=True
 
     def active(self,link):
@@ -164,7 +195,7 @@ class Subscriptions:
     def pump(self,room,link):
         relay=Relay(self.store,link.path,room,link.transport,link.archive)
         while not self.stop.wait(.5):
-            with link.access:
+            with link.guard.deliveries.sending():
                 if link.guard.stopped or room not in self.directory.rooms:
                     return
                 try:

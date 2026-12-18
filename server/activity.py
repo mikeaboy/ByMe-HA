@@ -9,7 +9,8 @@ import time
 PHASES={"started":"開始工作","progress":"處理中","finished":"已完成"}
 EVENTS={"verified":"訂閱成功","renewed":"訂閱續期","unsubscribed":"取消訂閱",
         "verification_failed":"訂閱驗證失敗","created_chat":"準備派送私訊","created_group":"群聊通知","group_timeout":"群聊回覆逾時","group_unread":"群聊未讀取（逾時）","group_no_reply":"群聊已讀未回覆（逾時）","group_failed":"群聊派送失敗","read":"已讀取",
-        "reply_rejected":"回覆遭拒，請核對事件 ID 或重複回覆","late_reply":"回覆晚於群聊期限","group_pass":"暫不接話","group_read":"群聊已讀取","group_replied":"群聊已回覆",
+        "reply_attempt":"收到回覆請求","reply_invalid":"回覆格式錯誤","reply_storage":"回覆寫入失敗",
+        "reply_closed":"回覆已失效（新訊息或已達上限）","reply_rejected":"回覆遭拒，請核對事件 ID 或重複回覆","late_reply":"回覆晚於群聊期限","group_pass":"暫不接話","group_read":"群聊已讀取","group_replied":"群聊已回覆",
         "replied":"已回覆","notice":"發出通知"}
 
 

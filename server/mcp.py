@@ -182,6 +182,26 @@ class Probe:
     def log(self,op,ref=""):
         self.db.execute("INSERT INTO trace VALUES(?,?,?)",(iso(time.time()),op,ref))
     def rpc(self,method,p):
+        is_reply=(self.private and method=="tools/call" and isinstance(p,dict)
+                  and p.get("name") in ("send_message","send_image","send_file"))
+        if not is_reply:return self._rpc(method,p)
+        args=p.get("arguments")
+        if isinstance(args,dict) and "request_id" in args and "reply_to" not in args:
+            return self._rpc(method,p)
+        mid=args.get("reply_to") if isinstance(args,dict) else None
+        # Keep only an existing server-issued ID. Never persist raw tool arguments.
+        ref=mid if isinstance(mid,str) and self.db.execute("SELECT 1 FROM msg WHERE id=?",(mid,)).fetchone() else ""
+        self.log("reply_attempt",ref)
+        try:return self._rpc(method,p)
+        except (TypeError,ValueError,KeyError,AttributeError):
+            self.log("reply_invalid",ref)
+            raise
+        except sqlite3.Error:
+            self.db.rollback()
+            self.log("reply_storage",ref)
+            return dict(isError=True,content=[dict(type="text",text="Reply storage failed. Retry with the same id and content.")])
+
+    def _rpc(self,method,p):
         q = self.db.execute
         if method=="ping": return {}
         if method=="initialize":
@@ -273,7 +293,7 @@ class Probe:
                   dict(name="notify_user",description="Send a standalone test notification to the Mac. At most 3 per rolling minute. No reply_to. Use a unique alphanumeric request_id.",
                   inputSchema=schema("request_id","text"),annotations={"readOnlyHint":False,
                   "destructiveHint":False,"idempotentHint":True,"openWorldHint":False}),
-                  dict(name="send_message",description="Reply to a ByMe message by id. For a code, echo it exactly. Chat replies can use multiple lines and fenced code, up to 5000 characters.",
+                  dict(name="send_message",description="Reply to an authorized ByMe direct or group message. For a subscribed chat event, use the same event data.id passed to read_message as reply_to. A chat transcript sequence number is not an event id. For a code, echo it exactly. Chat replies can use multiple lines and fenced code, up to 5000 characters.",
                   inputSchema=schema("reply_to","text"),annotations={"readOnlyHint":False,
                   "destructiveHint":False,"idempotentHint":True,"openWorldHint":False})]}
         if method=="tools/call":
@@ -342,7 +362,7 @@ class Probe:
                         not q("SELECT 1 FROM trace WHERE op='read' AND ref=?",(mid,)).fetchone()):
                         self.db.rollback()
                         if self.private:
-                            self.log("reply_rejected")
+                            self.log("reply_rejected",mid if row else "")
                             return dict(isError=True,content=[dict(type="text",text="Reply rejected. Use the exact id from read_message as reply_to, not a transcript number. Do not replace an existing answer.")])
                         return dict(isError=True,content=[dict(type="text",text="Mismatch")])
                     if row[1] is None:
@@ -350,6 +370,7 @@ class Probe:
                             from . import group_turns
                             if not group_turns.publish(self.db,self.room,mid,reply):
                                 self.db.rollback()
+                                self.log("reply_closed",mid)
                                 return dict(isError=True,content=[dict(type="text",text="Discussion replaced or limit reached. Do not retry.")])
                         q("UPDATE msg SET answer=? WHERE id=?",(reply,mid))
                         if row[2]=="group":
