@@ -25,6 +25,7 @@ class Directory:
                 CREATE TABLE IF NOT EXISTS cards(room TEXT PRIMARY KEY, name TEXT, data TEXT);
                 CREATE TABLE IF NOT EXISTS invitations_mobile(ticket TEXT PRIMARY KEY, expires INTEGER);
                 CREATE TABLE IF NOT EXISTS circles(room TEXT PRIMARY KEY, name TEXT, members TEXT);
+                CREATE TABLE IF NOT EXISTS join_points(room TEXT,member TEXT,floor INTEGER,PRIMARY KEY(room,member));
                 CREATE TABLE IF NOT EXISTS message_times(seq INTEGER PRIMARY KEY, at INTEGER);
                 CREATE TRIGGER IF NOT EXISTS message_clock AFTER INSERT ON messages BEGIN
                     INSERT OR REPLACE INTO message_times VALUES(new.seq,unixepoch());
@@ -57,6 +58,11 @@ class Directory:
                 states,live=self.links.status_snapshot()
                 presence.update(states)
             return dict(reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+
+    def group_notice(self,db,room,text):
+        stamp=time.strftime("%Y/%m/%d %H:%M:%S",time.gmtime(time.time()+8*3600))
+        return db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?)",
+            ("reply:membership:"+secrets.token_hex(16),room,"群組紀錄 · "+stamp+" · "+text)).lastrowid
 
     def change(self, body):
         if not isinstance(body,dict):
@@ -124,16 +130,45 @@ class Directory:
                     self.check_name(card["name"])
                     db.execute("INSERT INTO cards VALUES(?,?,?)",(room,card["name"],json.dumps(card)))
                     result={"room":room,"name":card["name"]}
+            elif op in ("group_add","group_remove"):
+                room,member=body.get("room"),body.get("member")
+                if (not isinstance(room,str) or room not in self.rooms or room=="group:room"
+                    or not isinstance(member,str) or not member.startswith("direct:") or member not in self.rooms):
+                    raise ValueError("請選擇自訂群組和現有住戶。")
+                row=db.execute("SELECT members FROM circles WHERE room=?",(room,)).fetchone()
+                if not row:raise ValueError("找不到群組。")
+                ids=json.loads(row[0])
+                who=self.rooms[member]
+                if op=="group_add":
+                    if member in ids or len(ids)>=64:raise ValueError("已在群內或群組已滿。")
+                    ids.append(member)
+                    seq=self.group_notice(db,room,"你邀請了「"+who+"」加入群組")
+                    db.execute("INSERT OR REPLACE INTO join_points VALUES(?,?,?)",(room,member,seq))
+                else:
+                    if member not in ids or len(ids)<=1:raise ValueError("請至少保留一位成員。")
+                    ids.remove(member)
+                    self.group_notice(db,room,"你將「"+who+"」移出群組")
+                    db.execute("DELETE FROM join_points WHERE room=? AND member=?",(room,member))
+                    if self.links:
+                        db.execute("DELETE FROM group_turns WHERE room=? AND member=?",(room,member))
+                        db.execute("DELETE FROM turn_results WHERE room=? AND member=?",(room,member))
+                        current=db.execute("SELECT participants FROM discussions WHERE room=?",(room,)).fetchone()
+                        if current:
+                            peers=[k for k in json.loads(current[0]) if k!=member]
+                            db.execute("UPDATE discussions SET participants=? WHERE room=?",(json.dumps(peers),room))
+                db.execute("UPDATE circles SET members=? WHERE room=?",(json.dumps(ids),room))
+                result={"ok":True}
             elif op=="group":
                 members=body.get("members")
-                if not isinstance(members,list) or not 2<=len(members)<=64 or not all(
+                if not isinstance(members,list) or not 1<=len(members)<=64 or not all(
                         isinstance(k,str) and k.startswith("direct:") and k in self.rooms for k in members
                         ) or len(set(members))!=len(members):
-                    raise ValueError("請選擇至少兩位不同的現有住戶。")
+                    raise ValueError("請選擇1 至 64 位不同的現有住戶。")
                 name=clean(body.get("name"),24)
                 self.check_name(name)
                 room="group:"+secrets.token_hex(12)
                 db.execute("INSERT INTO circles VALUES(?,?,?)",(room,name,json.dumps(members)))
+                self.group_notice(db,room,"你建立群組並邀請了"+"、".join(self.rooms[k] for k in members))
                 result={"room":room,"name":name}
             elif op=="unlink":
                 room=body.get("room")
@@ -144,6 +179,8 @@ class Directory:
                     ids=json.loads(items)
                     if room in ids:
                         ids.remove(room)
+                        self.group_notice(db,key,self.rooms[room]+" 已解除入住並退出群組")
+                        db.execute("DELETE FROM join_points WHERE room=? AND member=?",(key,room))
                         db.execute("UPDATE circles SET members=? WHERE room=?",(json.dumps(ids),key))
                 db.execute("INSERT INTO removed_rooms VALUES(?)",(room,))
                 result={"unlinked":room}

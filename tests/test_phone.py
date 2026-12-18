@@ -49,8 +49,18 @@ class Phone(test_remote.TunnelTest):
             self.op("admit",400,ticket=ticket,card=card)
             return r["room"]
         a,b=admit("來賓甲"),admit("來賓乙")
-        for ids in ([a],[a,a],[a,"group:room"],[b,"missing"]):
+        for ids in ([],[a,a],[a,"group:room"],[b,"missing"]):
             self.op("group",400,name="錯誤",members=ids)
+        solo=self.op("group",name="單人",members=[a])["room"]
+        self.op("group_remove",400,room=solo,member=a)
+        self.op("group_add",400,room="group:room",member=b)
+        self.op("group_add",room=solo,member=b)
+        self.op("group_add",400,room=solo,member=b)
+        self.op("group_remove",room=solo,member=a)
+        self.assertEqual(self.request("directory")["groups"][solo],[b])
+        notices=[m for m in self.request("messages?after=0") if m["room"]==solo]
+        self.assertEqual(len(notices),3)
+        self.assertIn("移出",notices[-1]["body"])
         g=self.op("group",name="只選兩人",members=[a,b])["room"]
         rooms={"direct:a":"A","group:room":"Group"}
         restored=Directory(self.home/"messages.sqlite",rooms).snapshot()

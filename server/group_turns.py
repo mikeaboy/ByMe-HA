@@ -101,6 +101,10 @@ def publish(db,key,mid,reply):
 
 
 def context(db,room,floor,target,actor,mid):
+    if room!="group:room":
+        joined=db.execute("""SELECT floor FROM join_points JOIN group_turns
+            USING(room,member) WHERE room=? AND event=?""",(room,mid)).fetchone()
+        if joined:floor=max(floor,joined[0])
     title=db.execute("SELECT name FROM circles WHERE room=?",(room,)).fetchone()
     # Resolve current membership on every read, separately from the original recipients.
     allowed=members(db,room)

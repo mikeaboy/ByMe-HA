@@ -430,13 +430,13 @@ function groupForm(){
   const members=checks.filter(c=>c.checked).map(c=>c.value);
   const result=await change({op:'group',name:title.value.trim(),members});sheet.close();openRoom(result.room);
  },'primary');
- function count(){const n=checks.filter(c=>c.checked).length;submit.textContent='建立群組 · 已選 '+n+' 位';submit.disabled=n<2||!title.value.trim()}
+ function count(){const n=checks.filter(c=>c.checked).length;submit.textContent='建立群組 · 已選 '+n+' 位';submit.disabled=n<1||!title.value.trim()}
  for(const k of people()){
   const c=el('input');c.type='checkbox';c.value=k;c.onchange=count;checks.push(c);
   list.append(el('label','member',avatar(k,true),el('span','grow',name(k)),c));
  }
  title.oninput=count;count();
- box('發起群聊',title,el('p','hint','至少選兩位住戶。其他住戶不會加入，已配對的個人裝置會同步此群組。'),list,submit);
+ box('發起群聊',title,el('p','hint','至少選一位住戶。其他住戶不會加入，已配對的個人裝置會同步此群組。'),list,submit);
 }
 async function journal(){
  const k=room,origin=pages[position];
@@ -464,9 +464,22 @@ function details(){
     closeSheet();toast('已儲存群組回覆上限');
    },'soft'));
   const members=directory.groups[k]||[];
+  if(k!=='group:room'){
+   const candidates=people().filter(id=>!members.includes(id));
+   if(candidates.length&&members.length<64)content.push(button('＋ 邀請成員',()=>{
+    box('邀請成員',el('p','hint','加入後從下一則新訊息開始參與，無法讀取之前的對話。'),
+     ...candidates.map(id=>button(name(id),async()=>{
+      await change({op:'group_add',room:k,member:id});closeSheet();toast('已加入群組');
+     },'item')));
+   },'soft'));
+  }
   content.push(el('p','caption','群組成員 · '+members.length+' 位'));
   for(const id of members){
-   const row=button(name(id),()=>openRoom(id),'item');row.replaceChildren(avatar(id,true),el('span','grow',name(id)),icon('next'));content.push(row);
+   const row=button(name(id),()=>openRoom(id),'item');row.replaceChildren(avatar(id,true),el('span','grow',name(id)),icon('next'));
+   if(k==='group:room'||members.length<2)content.push(row);
+   else content.push(div('member',row,button('移出',()=>confirmAction('移出成員？','將「'+name(id)+'」移出「'+name(k)+'」並取消本群待回覆訊息。私聊與其他群組不受影響。',async()=>{
+    await change({op:'group_remove',room:k,member:id});closeSheet();toast('已移出群組');
+   }),'danger')));
   }
  }else if(card){
   content.push(button('活動紀錄',journal,'soft'),button('設定訂閱',subscriptionHelp,'soft'));

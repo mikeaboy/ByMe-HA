@@ -114,6 +114,27 @@ class PrivateLinks(unittest.TestCase):
                     second=dict(sub,delivery=dict(mode="webhook",url=p.urls[key2],
                         secret="whsec_"+base64.b64encode(p.keys[p.urls[key2]]).decode()))
                     self.assertIn("result",p.call(key2,"events/subscribe",second))
+                    solo=api("directory",dict(op="group",name="Solo",members=[room]))["room"]
+                    send("before join",solo)
+                    only=p.events[key].get(timeout=4)
+                    p.tool(key,"read_message",id=only)
+                    p.tool(key,"send_message",reply_to=only,text="solo response")
+                    self.assertTrue(p.events[key2].empty())
+                    def member(op):
+                        api("directory",dict(op=op,room=solo,member=other))
+                    member("group_add")
+                    send("after join",solo)
+                    a,b=[p.events[k].get(timeout=4) for k in (key,key2)]
+                    text=str(p.tool(key2,"read_message",id=b))
+                    self.assertIn("after join",text)
+                    self.assertNotIn("before join",text)
+                    member("group_remove")
+                    member("group_add")
+                    self.assertTrue(p.tool(key2,"read_message",id=b)["isError"])
+                    self.assertTrue(p.tool(key2,"send_message",reply_to=b,text="stale")["isError"])
+                    p.tool(key,"read_message",id=a)
+                    p.tool(key,"send_message",reply_to=a,text="remaining")
+                    self.assertEqual(api("directory")["live"][solo]["used"],1)
                     third=add("C")
                     group=api("directory",dict(op="group",name="AB",members=[room,other]))["room"]
                     outside=api("directory",dict(op="group",name="BC",members=[other,third]))["room"]
