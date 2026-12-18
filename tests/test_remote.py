@@ -84,3 +84,9 @@ class TunnelTest(unittest.TestCase):
         self.assertFalse(configured_host({"mac_test_host":self.host},True))
         with self.assertRaises(ValueError):
             configured_host({"mac_test_host":"https://bad.invalid/path"},False)
+
+    @patch("server.ingress.SUPERVISOR","127.0.0.1")
+    def test_panel_matches_store_version(self):
+        config = (Path(__file__).resolve().parents[1]/"server"/"config.yaml").read_text()
+        version = re.search(r'^version: "([^"]+)"$', config, re.M)[1]
+        self.assertIn("HA 商店安裝 · " + version, self.call(self.admin))

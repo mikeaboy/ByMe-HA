@@ -33,7 +33,7 @@ def panel(rpc, sync, address=("0.0.0.0", 8099), *, vault=None, imported=False, d
             return (f'<form method="post" action="./"><input type="hidden" name="csrf" value="{csrf}">'
                     f'<button name="action" value="{escape(action)}">{escape(label)}</button></form>')
         lines = [f"<p>Mac 網址　https://{escape(host)}<br>Tunnel 內部目的地　http://{origin}:8100</p>",
-                 "<p>僅限合成資料。配對後可讀寫全部測試房間。</p>",note,
+                 "<p>Mac v0.8.0 已配對時會自動重連，無需重發配對碼。僅限合成資料，配對後可讀寫全部測試房間。</p>",note,
                  button("invite","產生一次性配對碼"),"<h3>已配對裝置</h3>"]
         for device in devices.ids():
             lines.append(button("revoke-"+device,"撤銷裝置 "+device[:12]))
@@ -103,7 +103,7 @@ def panel(rpc, sync, address=("0.0.0.0", 8099), *, vault=None, imported=False, d
 <style>body{{font:17px system-ui;margin:3em auto;padding:0 1em;max-width:34em;
 background:#f3f6f5;color:#143f41}}article{{background:white;padding:1.5em;border-radius:18px}}
 button{{font:inherit;padding:.6em;margin:.2em 0}}code{{overflow-wrap:anywhere;user-select:all}}p{{line-height:1.65;overflow-wrap:anywhere}}a{{color:#156461}}small{{color:#7e5028}}</style>
-<article><small>HA 商店安裝 · 0.8.0-dev.8</small><h1>ByMe Server</h1>
+<article><small>HA 商店安裝 · 0.8.0-dev.9</small><h1>ByMe Server</h1>
 <p>訊息服務　{chat}</p><p>MCP 授權端點（{len(rpc.bindings)} 戶）　{auth}</p>
 <h2>Mac 測試連線</h2>{controls(result)}
 <h2>加密副本</h2><p>{note}</p><p>僅驗證，不派送訊息。</p>
