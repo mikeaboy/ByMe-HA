@@ -164,7 +164,7 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
 <style>body{{font:17px system-ui;margin:3em auto;padding:0 1em;max-width:34em;
 background:#f3f6f5;color:#143f41}}article{{background:white;padding:1.5em;border-radius:18px}}
 select{{max-width:100%;font:inherit;padding:.5em}}button{{font:inherit;padding:.6em;margin:.2em 0}}code{{overflow-wrap:anywhere;user-select:all}}p{{line-height:1.65;overflow-wrap:anywhere}}a{{color:#156461}}small{{color:#7e5028}}</style>
-<article><small>HA 商店安裝 · 0.8.0-dev.12</small><h1>ByMe Server</h1>
+<article><small>HA 商店安裝 · 0.8.0-dev.13</small><h1>ByMe Server</h1>
 <p>訊息服務　{chat}</p><p>MCP 授權端點（{len(active)} 戶）　{auth}</p>
 <h2>手機與 Mac 連線</h2>{controls(result)}
 {cleanup_controls(files,cleanup_result)}

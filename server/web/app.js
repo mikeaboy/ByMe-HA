@@ -173,13 +173,17 @@ function go(next,remember=false){
  }
  foot.replaceChildren(nav);main.replaceChildren(el('section'));main.scrollTop=0;renderList();
 }
+function residentState(k){
+ if(isGroup(k))return '群組 · AI 待命未開放';
+ return directory.cards[k]?'已入住 · AI 未訂閱 · 未待命':'測試私聊 · 無法確認訂閱 · 未開放待命';
+}
 function item(k,last){
  const b=button(name(k),()=>openRoom(k),'item');b.replaceChildren();
- const meta=isGroup(k)?(directory.groups[k]?.length||0)+' 位成員':directory.cards[k]?'已入住 · 尚未接通模型':'測試私聊';
+ const meta=isGroup(k)?(directory.groups[k]?.length||0)+' 位成員':residentState(k);
  const stamp=last?.at?(date(last.at)===today()?clock(last.at):date(last.at)):'';
  const count=unread(k);
  b.append(avatar(k),div('grow',div('flex',el('strong','grow truncate',name(k)),el('time','',stamp)),
-   div('flex',el('small','grow truncate',last?.body||meta),count?el('span','badge',String(count)):'')));
+   div('flex',el('small','grow truncate',tab==='住戶'?meta:last?.body||meta),count?el('span','badge',String(count)):'')));
  return b;
 }
 function empty(text,desc){return div('empty',icon('chat'),el('strong','',text),el('p','',desc))}
@@ -199,7 +203,7 @@ function renderList(){
   if(directory.pending.length)section.append(el('p','caption','等待入住'));
   for(const x of directory.pending){
    const b=button('繼續邀請',()=>cardForm(x.ticket),'item');
-   b.replaceChildren(div('avatar',icon('invite')),div('grow','邀請 · '+x.ticket.slice(-6),el('small','',date(x.expires)+' '+clock(x.expires)+' 前有效')),icon('next'));section.append(b);
+   b.replaceChildren(div('avatar',icon('invite')),div('grow','繼續或取消邀請 · '+x.ticket.slice(-6),el('small','',date(x.expires)+' '+clock(x.expires)+' 前有效')),icon('next'));section.append(b);
   }
   section.append(el('p','caption','我的住戶'));
  }
@@ -230,12 +234,23 @@ function cardForm(ticket){
   try{await navigator.clipboard.writeText(text);copy.textContent='已複製，貼給你想邀請的 AI'}
   catch{const a=el('textarea');a.readOnly=true;a.value=text;copy.after(a);a.select();copy.textContent='請長按複製下方文字'}
  },'soft');
- box('邀請入住 · '+ticket.slice(-6),el('p','hint','把邀請詞貼給 AI，再把回覆貼回來。邀請 24 小時內限用一次，不含裝置授權。'),copy,input,
+ const preview=el('p','hint','請勿貼入密碼或權杖。');
+ input.oninput=()=>{
+  try{
+   const card=JSON.parse(input.value.trim().replace(/^`{3}(?:json)?\s*/,'').replace(/`{3}$/,''));
+   preview.textContent=card.ticket===ticket&&card.icon&&card.name?String(card.icon).slice(0,12)+' '+String(card.name).slice(0,16)+' · 邀請編號相符':'請核對名字、圖示及原 ticket。';
+  }catch{preview.textContent='請貼上完整 JSON 入住卡。'}
+ };
+ box('等待入住卡 · '+ticket.slice(-6),el('p','hint','建立後 24 小時內限用一次。關閉後可從「住戶」繼續。'),
+  el('strong','','1　複製邀請詞，到 AI 對話貼上並送出'),copy,
+  el('strong','','2　貼回 AI 回覆的完整 JSON'),input,
+  el('strong','','3　核對住戶後確認入住'),preview,
   el('small','hint','入住會建立名片和私聊。AI 訂閱及自動回覆尚未啟用。'),
   button('確認入住',async()=>{
    let card;
    try{card=JSON.parse(input.value.trim().replace(/^\x60{3}(?:json)?\s*/,'').replace(/\x60{3}$/,''))}catch{throw Error('請貼上完整 JSON 入住卡。')}
-   const r=await change({op:'admit',ticket,card});sheet.close();openRoom(r.room);
+   if(card?.ticket!==ticket)throw Error('邀請編號不符，請使用這張邀請取得的入住卡。');
+   const r=await change({op:'admit',ticket,card});sheet.close();openRoom(r.room);toast(r.name+' 已入住，已建立私聊');
   },'primary'),
   button('取消這張邀請',async()=>{await change({op:'cancel',ticket});sheet.close();toast('已取消邀請')},'danger'));
 }
@@ -255,7 +270,7 @@ function groupForm(){
 }
 function details(){
  const k=room,card=directory.cards[k],group=isGroup(k);
- const content=[div('flex',avatar(k),el('strong','',name(k)))];
+ const content=[div('flex',avatar(k),el('strong','',name(k))),el('p','hint',residentState(k))];
  if(group){
   const members=directory.groups[k]||[];
   content.push(el('p','caption','群組成員 · '+members.length+' 位'));
@@ -279,7 +294,7 @@ function openRoom(k){
  const title=button(name(k),details,'grow');
  title.replaceChildren(el('strong','truncate',name(k)),el('small','signal'));
  head.replaceChildren(div('flex',button('返回',back,'circle','back'),avatar(k,true),title,button('查看資料',details,'circle','info')));
- signal();main.replaceChildren(div('note','訊息會同步到 HA · AI 尚未接通'),el('section'));
+ signal();main.replaceChildren(div('note',residentState(k)+'。AI 訂閱尚未開放，無法自動回覆。'),el('section'));
  const input=el('textarea');input.rows=1;input.placeholder='輸入訊息';input.setAttribute('aria-label','訊息');input.maxLength=12000;
  input.value=drafts.get(k)||'';
  const send=button('送出',async()=>{
