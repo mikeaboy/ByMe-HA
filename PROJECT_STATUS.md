@@ -1,11 +1,3 @@
 # ByMe 專案總進度
 
-本頁由 ByMe-HA 主專案維護，統一記錄 HA 服務、Mac client 子專案與跨裝置驗收進度。
-
-最近更新於 2026-12-18。
-
-HA 商店版最近一次實機確認為 0.8.0-dev.7，已驗證加密副本可在隔離環境還原。正式流量仍由原 Mac 服務處理。
-
-Mac 開發分支 feature/mac-remote-client 已支援 HTTPS 配對與鑰匙圈保存裝置權杖。上次自動測試通過 92 項，正式桌面介面與 HA 實機收發仍待驗收。
-
-已決定採獨立 HTTPS 測試入口。HA 開發分支已建立，測試 Tunnel 尚未建立。下一步是完成 HA 配對碼與裝置撤銷介面、Mac 配對介面，再用合成資料驗收跨裝置收發、重開同步及撤銷。通過後再驗證住戶副本、模型回覆及手機實機。
+總進度已移至 [ByMe 主專案](https://github.com/mikeaboy/byme/blob/main/docs/STATUS.md)。
