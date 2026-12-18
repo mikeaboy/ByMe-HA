@@ -177,15 +177,23 @@ function residentState(k){
  if(isGroup(k))return '群組';
  if(!directory.cards[k])return '測試私聊';
  const state=directory.presence?.[k];
- return state==='online'?'🟢 在線上':state==='offline'?'🔴 離線':'🟡 邀請中';
+ return state==='online'?'在線上':state==='offline'?'離線':'邀請中';
+}
+function presence(k){
+ const state=residentState(k);
+ const tone=state==='在線上'?'online':state==='離線'?'offline':'inviting';
+ return directory.cards[k]?el('span','presence '+tone,state):'';
+}
+function subscriptionHelp(){
+ box('如何讓 AI 訂閱？',el('p','hint','名片與私聊已建立。要讓 AI 收到訊息，ByMe Server 必須先開放 MCP 訂閱，再由受邀 AI 完成授權並建立訂閱。此版本尚未開放，現在沒有可用的訂閱指令。請保留名片，不必重新邀請或配對，也不要把裝置配對碼或權杖傳給 AI。'),button('知道了',()=>sheet.close(),'soft'));
 }
 function item(k,last){
  const b=button(name(k),()=>openRoom(k),'item');b.replaceChildren();
  const meta=isGroup(k)?(directory.groups[k]?.length||0)+' 位成員':residentState(k);
  const stamp=last?.at?(date(last.at)===today()?clock(last.at):date(last.at)):'';
  const count=unread(k);
- b.append(avatar(k),div('grow',div('flex',el('strong','grow truncate',name(k)),el('time','',stamp)),
-   div('flex',el('small','grow truncate',tab==='住戶'||!last?.body?meta:isGroup(k)?last.body:meta+' · '+last.body),count?el('span','badge',String(count)):'')));
+ b.append(avatar(k),div('grow',div('flex',el('strong','truncate',name(k)),presence(k),el('time','',stamp)),
+   div('flex',el('small','grow truncate',last?.body||(directory.cards[k]?directory.cards[k].greeting||'尚無訊息':meta)),count?el('span','badge',String(count)):'')));
  return b;
 }
 function empty(text,desc){return div('empty',icon('chat'),el('strong','',text),el('p','',desc))}
@@ -202,7 +210,7 @@ function renderList(){
  }
  if(tab==='住戶'){
   section.append(button('邀請新住戶',invite,'soft','invite'));
-  if(directory.pending.length)section.append(el('p','caption','🟡 邀請中'));
+  if(directory.pending.length)section.append(el('p','caption','邀請中'));
   for(const x of directory.pending){
    const b=button('繼續邀請',()=>cardForm(x.ticket),'item');
    b.replaceChildren(div('avatar',icon('invite')),div('grow','繼續或取消邀請 · '+x.ticket.slice(-6),el('small','',date(x.expires)+' '+clock(x.expires)+' 前有效')),icon('next'));section.append(b);
@@ -243,7 +251,7 @@ function cardForm(ticket){
    preview.textContent=card.ticket===ticket&&card.icon&&card.name?String(card.icon).slice(0,12)+' '+String(card.name).slice(0,16)+' · 邀請編號相符':'請核對名字、圖示及原 ticket。';
   }catch{preview.textContent='請貼上完整 JSON 入住卡。'}
  };
- box('🟡 邀請中卡 · '+ticket.slice(-6),el('p','hint','建立後 24 小時內限用一次。關閉後可從「住戶」繼續。'),
+ box('邀請中卡 · '+ticket.slice(-6),el('p','hint','建立後 24 小時內限用一次。關閉後可從「住戶」繼續。'),
   el('strong','','1　複製邀請詞，到 AI 對話貼上並送出'),copy,
   el('strong','','2　貼回 AI 回覆的完整 JSON'),input,
   el('strong','','3　核對住戶後確認入住'),preview,
@@ -252,7 +260,7 @@ function cardForm(ticket){
    let card;
    try{card=JSON.parse(input.value.trim().replace(/^\x60{3}(?:json)?\s*/,'').replace(/\x60{3}$/,''))}catch{throw Error('請貼上完整 JSON 入住卡。')}
    if(card?.ticket!==ticket)throw Error('邀請編號不符，請使用這張邀請取得的入住卡。');
-   const r=await change({op:'admit',ticket,card});sheet.close();openRoom(r.room);toast(r.name+' 已建立私聊 · 邀請中');
+   const r=await change({op:'admit',ticket,card});sheet.close();openRoom(r.room);toast(r.name+' 已建立私聊');
   },'primary'),
   button('取消這張邀請',async()=>{await change({op:'cancel',ticket});sheet.close();toast('已取消邀請')},'danger'));
 }
@@ -272,7 +280,7 @@ function groupForm(){
 }
 function details(){
  const k=room,card=directory.cards[k],group=isGroup(k);
- const content=[div('flex',avatar(k),el('strong','',name(k))),el('p','hint',residentState(k))];
+ const content=[div('flex',avatar(k),el('strong','',name(k))),directory.cards[k]?presence(k):el('p','hint',residentState(k))];
  if(group){
   const members=directory.groups[k]||[];
   content.push(el('p','caption','群組成員 · '+members.length+' 位'));
@@ -280,6 +288,7 @@ function details(){
    const row=button(name(id),()=>openRoom(id),'item');row.replaceChildren(avatar(id,true),el('span','grow',name(id)),icon('next'));content.push(row);
   }
  }else if(card){
+  if(residentState(k)==='邀請中')content.push(button('如何訂閱？',subscriptionHelp,'soft'));
   for(const [field,label] of [['greeting','招呼'],['appearance','外型'],['core','個性'],['voice','語氣'],['habit','習慣']]){
    if(card[field])content.push(el('p','caption',label),el('p','',card[field]));
   }
@@ -294,9 +303,10 @@ function openRoom(k){
  room=k;signature='';document.body.className='chat';
  const back=()=>go(tab,true);
  const title=button(name(k),details,'grow');
- title.replaceChildren(el('strong','truncate',name(k)),el('small','signal'));
+ title.replaceChildren(div('flex',el('strong','truncate',name(k)),presence(k)),el('small','signal'));
  head.replaceChildren(div('flex',button('返回',back,'circle','back'),avatar(k,true),title,button('查看資料',details,'circle','info')));
- signal();main.replaceChildren(div('note',residentState(k)+' · AI 訂閱尚未開放'),el('section'));
+ signal();main.replaceChildren(el('section'));
+ if(residentState(k)==='邀請中')head.append(button('名片已建立 · 如何訂閱？',subscriptionHelp,'subscription-help'));
  const input=el('textarea');input.rows=1;input.placeholder='輸入訊息';input.setAttribute('aria-label','訊息');input.maxLength=12000;
  input.value=drafts.get(k)||'';
  const send=button('送出',async()=>{

@@ -103,3 +103,11 @@ aside{position:fixed;bottom:calc(env(safe-area-inset-bottom) + 85px);left:50%;tr
 .composer .send:disabled{opacity:1;color:#849995;background:#e2ece8}
 @media(max-width:360px){header,main{padding-inline:12px}.tabs button{padding:0 12px}.avatar{width:48px;height:48px;border-radius:18px}.item{gap:9px}.item+.item:before{left:57px}}
 @media(min-width:650px){dialog{margin:auto;border-radius:24px}}
+
+.presence{display:inline-flex;flex:none;align-items:center;gap:5px;font-size:12px;font-weight:500;color:var(--gray);white-space:nowrap}
+.presence:before{content:"";width:7px;height:7px;border-radius:50%;background:#d99a23}
+.presence.online:before{background:#24996a}
+.presence.offline:before{background:#cf5656}
+.item time{margin-left:auto;flex:none}
+.chat .signal:before{display:none}
+.chat .subscription-help{display:block;margin:8px auto;padding:6px 10px;background:transparent;color:var(--teal);font-size:13px;text-decoration:underline;text-underline-offset:3px}

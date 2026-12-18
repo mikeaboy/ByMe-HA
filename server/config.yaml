@@ -1,7 +1,7 @@
 name: ByMe Server
 slug: byme_server
 description: 隔離測試服務，尚未連接正式住戶。
-version: "0.8.0-dev.14"
+version: "0.8.0-dev.15"
 arch: [aarch64]
 startup: application
 boot: manual
