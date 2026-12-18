@@ -1,6 +1,10 @@
-# ByMe-HA · 隔離測試版
+# ByMe-HA · HA 應用程式商店測試版
 
-這個開發分支只處理合成資料。請勿接入正式 Tunnel 或匯入真實住戶。三個 App 使用 ARM64 映像，預設手動啟動。尚未經 Supervisor 安裝驗收。
+[安裝及更新](server/DOCS.md) · [版本紀錄](server/CHANGELOG.md)
+
+對外僅發布 ByMe Server。HA Supervisor 負責從本儲存庫取得版本資訊並建置映像，無需額外的更新器或 GitHub Token。Codex 與舊版更新器目錄只保留開發範例，不會出現在商店。
+
+目前只提供隔離測試與狀態檢查，尚未接入正式住戶。請勿上傳真實資料或私鑰。
 
 | 目錄 | 已實作 | 尚未啟用 |
 |---|---|---|
@@ -9,11 +13,11 @@
 | `codex_worker` | 單次 ARM64 CLI 參數檢查、HA 優先的選擇規則 | 模型登入、隔離驗證、正式派送與 Mac 備援串接 |
 | `migration` | 已準備檔案的 AES-GCM 封裝及獨立還原測試 | 鑰匙圈解鎖、跨主機移轉及正式資料匯入 |
 
-測試服務只監聽容器內隨機 loopback 連接埠。正式網站與 HA 不會因此開放。Server 不取得 HA 管理權限。設備白名單、敏感操作單次核准、指定事件過濾與 REST 轉接器僅接受測試注入。正式啟用前須綁定已驗證的住戶和擁有者身分，完成 WebSocket 訂閱及核准介面。
+測試服務只監聽容器內隨機 loopback 連接埠，狀態頁另由 HA Ingress 提供。正式網站與 HA 不會因此開放。Server 不取得 HA 管理權限。設備白名單、敏感操作單次核准、指定事件過濾與 REST 轉接器僅接受測試注入。正式啟用前須綁定已驗證的住戶和擁有者身分，完成 WebSocket 訂閱及核准介面。
 
 ## 驗證
 
-使用 Python 3.12。在根目錄執行 `python3 -B -m unittest discover -s tests`。加密還原測試另需 `migration/requirements.txt` 中的套件，再執行 `python3 -B -m unittest migration.test_restore`。Mac 與手機驗收見 ByMe 開發分支的 `docs/V08.md`。
+使用 Python 3.12。在根目錄執行 `python3 -B -m unittest discover -s tests`。加密還原測試另需 `migration/requirements.txt` 中的套件，再執行 `python3 -B -m unittest migration.test_restore`。
 
 ```sh
 docker build --platform linux/arm64 -t byme-server:stage2 server
