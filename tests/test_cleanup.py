@@ -21,7 +21,7 @@ class CleanupTests(unittest.TestCase):
         self.rooms={"direct:nakul":"Nakul","direct:"+self.peer:"Nakul","group:room":"Group"}
         self.c=Cleanup(self.v,root,self.rooms,False,"demo-only-secret-123")
 
-    def test_import_and_restart(self):
+    def prepare_import(self):
         files={}
         with closing(sqlite3.connect(":memory:")) as db:
             db.executescript("""CREATE TABLE messages(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,room TEXT,body TEXT);
@@ -45,6 +45,51 @@ class CleanupTests(unittest.TestCase):
         source.write_bytes(blob)
         root=self.root/"imported"
         install(files,root)
+        return files,root,source,blob
+
+    def test_remove_import_including_last_resident(self):
+        files,root,source,blob=self.prepare_import()
+        for key in ("nakul",self.peer):
+            ticket,_=self.c.confirm("import-"+key,remove=True)
+            self.c.execute(ticket,"demo-only-secret-123")
+            v=Vault(self.v.root,self.root,self.v.approved)
+            result=v.load_approved()
+            self.assertFalse(any(k.startswith(key+"/") for k in result))
+            self.assertNotIn("import-"+key,self.c.choices(result))
+            self.assertFalse((root/"residents"/key).exists())
+            install(result,root)
+            if key=="nakul":
+                self.assertEqual(result[self.peer+"/grant.json"],files[self.peer+"/grant.json"])
+        self.assertEqual(v.restore()["residents"],0)
+        self.assertEqual(v.restore()["messages"],0)
+        self.assertEqual(source.read_bytes(),blob)
+
+    def test_remove_live_resident(self):
+        from server.residents import build,DEMO
+        from server.cleanup import removed_rooms
+        from server import make_server
+        from contextlib import ExitStack
+        root=self.root/"isolated-multi"
+        root.mkdir()
+        store=root/"messages.sqlite"
+        with ExitStack() as stack:
+            self.c.rpc=build(stack,root,DEMO,lambda:None)
+            stack.enter_context(make_server(store,["x"*32],self.rooms))
+            binding=self.c.rpc.bindings["nakul"]
+            binding.guard.save({"end":9999999999,"r":"only-demo"})
+            ticket,_=self.c.confirm("test-nakul",remove=True)
+            self.c.execute(ticket,"demo-only-secret-123")
+            self.assertTrue(binding.guard.stopped)
+            self.assertFalse(binding.guard.grant)
+            self.assertFalse(binding.path.exists())
+            self.assertFalse((root/"nakul"/"grant.json").exists())
+            self.assertNotIn("direct:nakul",self.rooms)
+            self.assertIn("direct:"+self.peer,self.rooms)
+            self.assertEqual(removed_rooms(store),{"direct:nakul"})
+            self.assertNotIn("test-nakul",self.c.choices(None))
+
+    def test_import_and_restart(self):
+        files,root,source,blob=self.prepare_import()
         ticket,_=self.c.confirm("import-nakul")
         self.c.execute(ticket,"demo-only-secret-123")
         self.assertEqual(source.read_bytes(),blob)

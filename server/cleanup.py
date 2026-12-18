@@ -32,7 +32,7 @@ def clear_room(db, room):
     db.execute("DELETE FROM messages WHERE room=?",(room,))
 
 
-def sanitized(files, key):
+def sanitized(files, key, remove=False):
     # Keep profile, endpoint and the room definition. Rebuild only this archive.
     files = files.copy()
     prefix = key + "/"
@@ -51,15 +51,17 @@ def sanitized(files, key):
             clear_room(db, "direct:"+key)
         db.execute("VACUUM")
         files["messages.sqlite"] = db.serialize()
+    if remove:
+        files = {name:raw for name,raw in files.items() if not name.startswith(prefix)}
     verify(files)
     return files
 
 
-def scrub_import(vault, installed, key):
+def scrub_import(vault, installed, key, remove=False):
     from .importer import fingerprint
     with vault.lock:
         old = vault.load_approved()
-        new = sanitized(old, key)
+        new = sanitized(old, key, remove)
         blob = package(new, vault.public)
         if unpack(blob, vault.private) != new:
             raise ValueError("re-encryption failed")
@@ -89,8 +91,13 @@ def scrub_import(vault, installed, key):
                     (folder/(name+suffix)).unlink(missing_ok=True)
             for name in ("audit.log","audit.log.1","audit.log.2","grant.tmp"):
                 (folder/name).unlink(missing_ok=True)
-            replace(folder/"grant.json", new[key+"/grant.json"])
-            replace(folder/"history.sqlite",new[key+"/history.sqlite"])
+            if remove:
+                (folder/"grant.json").unlink(missing_ok=True)
+                if folder.exists():
+                    folder.rmdir()
+            else:
+                replace(folder/"grant.json", new[key+"/grant.json"])
+                replace(folder/"history.sqlite",new[key+"/history.sqlite"])
             updated = {"schema":1,"sha256":fingerprint(new)}
             replace(pending,json.dumps({"before":expected,"after":updated}).encode())
         # The private pointer takes precedence over the read-only incoming file.
@@ -110,14 +117,20 @@ class Cleanup:
         self.lock = threading.RLock()
         self.tickets = {}
         self.reset = set()
+        self.rpc = None
 
     def choices(self, files):
         options = {}
         if self.imported or not self.enabled:
             return options
-        for room, name in self.rooms.items():
+        store = self.root/"isolated-multi"/"messages.sqlite"
+        counts = {}
+        if store.is_file():
+            with closing(sqlite3.connect(store)) as db:
+                counts = dict(db.execute("SELECT room,count(*) FROM messages GROUP BY room"))
+        for room, name in self.rooms.copy().items():
             if room.startswith("direct:"):
-                options["test-"+room[7:]] = "測試私聊 · "+name+" · "+room[7:]
+                options["test-"+room[7:]] = "測試私聊 · "+name+" · "+room[7:]+f"（{counts.get(room,0)} 則）"
         if files:
             for path in sorted(files):
                 if path.endswith("/endpoint.json"):
@@ -127,7 +140,7 @@ class Cleanup:
                     options["import-"+key] = f"移轉副本 · {name} · {key}"
         return options
 
-    def confirm(self, selection):
+    def confirm(self, selection, remove=False):
         with self.lock:
             files = self.vault.load_approved() if selection.startswith("import-") else None
             label = self.choices(files)[selection]
@@ -135,12 +148,12 @@ class Cleanup:
             if len(self.tickets)>=32:
                 self.tickets.clear()
             token = secrets.token_hex(24)
-            self.tickets[token] = (time.monotonic()+120,selection,label)
+            self.tickets[token] = (time.monotonic()+120,selection,label,remove)
             return token,label
 
     def execute(self, token, password):
         with self.lock:
-            deadline,selection,label = self.tickets.pop(token)
+            deadline,selection,label,remove = self.tickets.pop(token)
             if not self.enabled or time.monotonic()<self.retry_at:
                 raise PermissionError()
             if not secrets.compare_digest(self._digest,hashlib.sha256(password.encode()).digest()):
@@ -151,9 +164,12 @@ class Cleanup:
             self.tickets.clear()
             kind,key = selection.split("-",1)
             if kind=="import":
-                scrub_import(self.vault,self.root/"imported",key)
+                scrub_import(self.vault,self.root/"imported",key,remove)
             else:
                 root = self.root/"isolated-multi"
+                if remove:
+                    self.remove_test(root,key)
+                    return "已移除住戶 · "+label
                 with closing(sqlite3.connect(root/"messages.sqlite")) as db, db:
                     session = root/key/"session.sqlite"
                     if session.exists():
@@ -163,4 +179,40 @@ class Cleanup:
                     if session.exists():
                         db.execute("DELETE FROM session.inbox")
                 self.reset.add(key)
-            return label
+            return ("已移除住戶 · " if remove else "已清除紀錄 · ")+label
+
+    def remove_test(self, root, key):
+        from contextlib import nullcontext
+        import re
+        if not re.fullmatch("nakul|codex|[a-f0-9]{24}",key):
+            raise ValueError("unknown test resident")
+        room = "direct:"+key
+        folder = root/key
+        if folder.is_symlink():
+            raise ValueError("unsafe folder")
+        binding = self.rpc.bindings.get(key) if self.rpc else None
+        with binding.access if binding else nullcontext():
+            if binding:
+                binding.guard.revoke()
+                binding.guard.close()
+            with closing(sqlite3.connect(root/"messages.sqlite")) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                clear_room(db,room)
+                db.execute("CREATE TABLE IF NOT EXISTS removed_rooms(room TEXT PRIMARY KEY)")
+                db.execute("INSERT OR IGNORE INTO removed_rooms VALUES(?)",(room,))
+                if folder.exists():
+                    for name in ["grant.json","grant.tmp","audit.log","audit.log.1","audit.log.2"]:
+                        (folder/name).unlink(missing_ok=True)
+                    for name in ("session.sqlite","history.sqlite"):
+                        for suffix in ("","-wal","-shm","-journal"):
+                            (folder/(name+suffix)).unlink(missing_ok=True)
+            self.rooms.pop(room,None)
+
+
+def removed_rooms(store):
+    if not store.is_file():
+        return set()
+    with closing(sqlite3.connect(store)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='removed_rooms'").fetchone():
+            return set()
+        return {r[0] for r in db.execute("SELECT room FROM removed_rooms")}

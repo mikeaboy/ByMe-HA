@@ -29,7 +29,7 @@ class TunnelTest(unittest.TestCase):
         self.home=Path(tmp.name)
         self.devices=Devices(self.home/"devices.sqlite")
         self.host="mac.example.invalid"
-        rooms={"direct:a":"A","group:room":"Group"}
+        rooms=self.rooms={"direct:a":"A","group:room":"Group"}
         local=make_server(self.home/"messages.sqlite",self.devices,rooms)
         self.serve(local)
         self.api=self.serve(make_server(self.home/"messages.sqlite",self.devices,rooms,

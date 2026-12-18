@@ -21,6 +21,7 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100):
     if not persistent and (not devices or any(not t.isascii() or len(t) < 32 for t in devices)):
         raise ValueError("invalid test credentials")
     with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS removed_rooms(room TEXT PRIMARY KEY)")
         db.execute("""CREATE TABLE IF NOT EXISTS messages(
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
             id TEXT UNIQUE NOT NULL, room TEXT NOT NULL, body TEXT NOT NULL)""")
@@ -33,10 +34,13 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100):
         def log_message(self, *args):
             pass
 
-        def respond(self, code, value):
+        def respond(self, code, value, prior=None):
             data = json.dumps(value).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
+            if prior is not None:
+                self.send_header("ByMe-Prior-Count", str(prior))
+                self.send_header("ByMe-Room-Count", str(len(rooms)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -90,9 +94,13 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100):
                     prefix, _, cursor = url.query.partition("=")
                     if prefix != "after" or not cursor.isdecimal() or int(cursor) >= 2**63:
                         return self.respond(400, {})
+                    db.execute("BEGIN")
+                    prior = db.execute("SELECT count(*) FROM messages WHERE seq<=?",(int(cursor),)).fetchone()[0]
                     rows = db.execute("SELECT * FROM messages WHERE seq>? ORDER BY seq LIMIT 100",
                                       (int(cursor),))
-                    return self.respond(200, [dict(r) for r in rows])
+                    result = [dict(r) for r in rows]
+                    db.commit()
+                    return self.respond(200, result, prior)
                 size = int(self.headers.get("Content-Length", "0"))
                 if not 0 < size <= 65536:
                     return self.respond(413, {})
@@ -105,6 +113,9 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100):
                 text_only(body)
                 if room not in rooms or str(UUID(mid)) != mid:
                     return self.respond(400, {})
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM removed_rooms WHERE room=?",(room,)).fetchone():
+                    return self.respond(400,{})
                 db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
                            (mid, room, body))
                 row = dict(db.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone())

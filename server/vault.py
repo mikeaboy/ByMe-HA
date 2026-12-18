@@ -72,7 +72,7 @@ def database(raw):
 
 def verify(files):
     keys = {name.split("/")[0] for name in files if name.endswith("/endpoint.json")}
-    if "nakul" not in keys or len(keys)>128:
+    if len(keys)>128:
         raise ValueError("registry")
     allowed = {"messages.sqlite"}
     hosts, routes = set(), set()
@@ -96,7 +96,7 @@ def verify(files):
             counts["subscriptions"] += int(db.execute("SELECT count(*) FROM renewals WHERE expires>?",(now,)).fetchone()[0]==1)
             counts["notices"] += db.execute("SELECT count(*) FROM notices").fetchone()[0]
             counts["journal"] += db.execute("SELECT count(*) FROM work_journal").fetchone()[0]
-    if set(files)-allowed or len(hosts)!=1 or len(routes)!=len(keys):
+    if set(files)-allowed or len(hosts)!=int(bool(keys)) or len(routes)!=len(keys):
         raise ValueError("inventory")
     with closing(database(files["messages.sqlite"])) as db:
         for mid, room, state in db.execute("SELECT id,room,state FROM messages LEFT JOIN dispatch USING(id)"):
@@ -160,6 +160,8 @@ class Vault:
             if hashlib.sha256(data).hexdigest()!=digest:
                 raise ValueError("digest")
             files = unpack(data,self.private)
+            if not clean and "nakul/endpoint.json" not in files:
+                raise ValueError("missing original owner")
             verify(files)
             if src!=dest:
                 write_new(dest,data)

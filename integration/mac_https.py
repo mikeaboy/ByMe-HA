@@ -21,6 +21,9 @@ class EndToEnd(TunnelTest):
                 c.request(self.command,self.path,self.rfile.read(int(h.get("Content-Length",0))),h)
                 r=c.getresponse()
                 self.send_response(r.status)
+                if r.getheader("ByMe-Prior-Count"):
+                    self.send_header("ByMe-Prior-Count",r.getheader("ByMe-Prior-Count"))
+                    self.send_header("ByMe-Room-Count",r.getheader("ByMe-Room-Count"))
                 self.end_headers()
                 self.wfile.write(r.read())
                 c.close()
@@ -49,8 +52,19 @@ class EndToEnd(TunnelTest):
             a=Remote(self.home,keys)
             a.connect(a.endpoint,"")
             self.assertEqual(a.sync("direct:a"),["我 · 一"])
+            import sqlite3
+            from contextlib import closing
+            from server.cleanup import clear_room
+            with closing(sqlite3.connect(self.home/"messages.sqlite")) as db, db:
+                clear_room(db,"direct:a")
+            self.assertEqual(a.sync("direct:a"),[])
+            self.assertEqual(a.sync("group:room"),["我 · 二"])
+            self.rooms.pop("direct:a")
+            self.assertEqual(a.sync("direct:a"),[])
+            self.assertNotIn("direct:a",a.rooms)
+            self.assertEqual(a.sync("group:room"),["我 · 二"])
             self.form("revoke-"+device,self.csrf)
-            with self.assertRaises(HTTPError) as e:a.perform("sync",("direct:a",))
+            with self.assertRaises(HTTPError) as e:a.perform("sync",("group:room",))
             self.assertEqual(e.exception.code,401)
             self.assertIsNone(a.cache)
 if __name__ == "__main__": unittest.main()

@@ -4,7 +4,8 @@ import re
 import sqlite3
 import time
 from contextlib import closing, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import threading
 from types import MappingProxyType
 from pathlib import Path
 from typing import Callable
@@ -60,7 +61,7 @@ def from_bundle(files):
         profile = json.loads(files.get(prefix + "profile.json", b"{}"))
         name = mcp.safe_text(profile.get("name", "Nakul" if key == "nakul" else key), 64)
         residents.append(Resident(key, name, endpoint["route"], "https://" + endpoint["host"]))
-    if not residents or len({r.route for r in residents}) != len(residents):
+    if len({r.route for r in residents}) != len(residents):
         raise ValueError("住戶路由重複或清單為空")
     return tuple(residents)
 
@@ -72,6 +73,7 @@ class Binding:
     archive: Path
     route: str
     transport: Callable
+    access: object = field(default_factory=threading.RLock)
 
 
 class Dispatch(mcp.Handler):
@@ -80,6 +82,12 @@ class Dispatch(mcp.Handler):
         binding = listener.routes.get(self.path.partition("?")[0])
         if binding is None:
             return self.response(404, {})
+        with binding.access:
+            if binding.guard.stopped:
+                return self.response(404, {})
+            return self.bound_request(listener,binding)
+
+    def bound_request(self, listener, binding):
         self.server = binding
         try:
             if self.command == "GET":
@@ -92,7 +100,7 @@ class Dispatch(mcp.Handler):
 
 
 def build(stack, root, residents, transport):
-    if not residents or len({r.key for r in residents}) != len(residents):
+    if len({r.key for r in residents}) != len(residents):
         raise ValueError("住戶識別重複或清單為空")
     if len({r.route for r in residents}) != len(residents):
         raise ValueError("MCP 路徑重複")
@@ -121,8 +129,9 @@ def build(stack, root, residents, transport):
     listener = stack.enter_context(mcp.LimitedServer(("127.0.0.1", 0), Dispatch))
     listener.routes = MappingProxyType(routes)
     listener.bindings = MappingProxyType(bindings)
-    first = bindings[residents[0].key]
-    listener.guard, listener.route = first.guard, first.route
+    if residents:
+        first = bindings[residents[0].key]
+        listener.guard, listener.route = first.guard, first.route
     return listener
 
 
@@ -131,6 +140,8 @@ def relay_loop(stop, store, key, binding, cleanup=None):
     while not stop.wait(0.25):
         try:
             with cleanup.lock if cleanup else nullcontext():
+                if binding.guard.stopped:
+                    return
                 if cleanup and key in cleanup.reset:
                     relay.inbox_cursor = 0
                     cleanup.reset.discard(key)

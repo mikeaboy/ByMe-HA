@@ -39,9 +39,15 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
         root.mkdir(mode=0o700, exist_ok=True)
         binding_root = root
         store = root / "messages.sqlite"
+    from .cleanup import removed_rooms
+    removed = removed_rooms(store)
+    residents = tuple(r for r in residents if r.room not in removed)
     devices = Devices(root / "devices.sqlite")
     rooms = {r.room: r.name for r in residents}
     rooms.update({"direct:codex":"Codex", "group:room":"共用客廳"})
+
+    for room in removed:
+        rooms.pop(room,None)
 
     def offline(*args):
         raise OSError("external delivery disabled")
@@ -58,6 +64,7 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
         if ingress:
             from .cleanup import Cleanup
             cleanup = Cleanup(vault,base,rooms,imported_bundle is not None,options.get("cleanup_password"))
+            cleanup.rpc = rpc
             listeners.append(stack.enter_context(panel(rpc, sync, vault=vault, devices=devices, host=host, cleanup=cleanup,
                                                        imported=imported_bundle is not None)))
         for listener in listeners:

@@ -43,7 +43,7 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
     def cleanup_controls(files, result):
         if not cleanup:
             return ""
-        title = "<h2>清除指定住戶紀錄</h2>"
+        title = "<h2>住戶與連線管理</h2>"
         if imported:
             return title+"<p>請先關閉 isolated_import_preview 並重新啟動，避免清除正在使用的資料。</p>"
         if not cleanup.enabled:
@@ -53,8 +53,9 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
         return (title + result + '<form method="post" action="./">'
                 f'<input type="hidden" name="csrf" value="{csrf}">'
                 '<select required name="selection"><option value="">請選擇來源與住戶</option>'
-                +options+'</select><button name="action" value="review">檢查清除範圍</button></form>'
-                '<p>只處理選定來源。保留住戶名片、群組、其他住戶及裝置配對。</p>')
+                +options+'</select><br><button name="action" value="review">清除紀錄（保留住戶）</button> '
+                '<button name="action" value="remove">移除住戶與配對</button></form>' 
+                '<p>只處理選定來源。移除住戶也會撤銷該戶授權。共用裝置配對、群組及其他住戶保留。</p>')
 
     def controls(note):
         if not enabled:
@@ -85,17 +86,22 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
             if fields.get("csrf") != [csrf] or len(fields.get("action",[]))!=1:
                 return self.send_error(403)
             action = fields["action"][0]
-            if cleanup and action=="review" and len(fields.get("selection",[]))==1:
+            if cleanup and action in ("review","remove") and len(fields.get("selection",[]))==1:
                 selection = fields["selection"][0]
                 try:
-                    token,label = cleanup.confirm(selection)
+                    token,label = cleanup.confirm(selection,remove=action=="remove")
                 except Exception:
                     return self.send_error(400)
                 detail = ("永久清除 HA 內部移轉副本及已安裝預覽的授權、訂閱、私聊、通知和工作日誌。"
                           "外部原始封存檔仍保留。" if selection.startswith("import-") else
-                          "永久清除此測試房間的私聊時間軸。請重新開啟 Mac 用戶端以清除畫面快取。")
+                          "永久清除此測試房間的私聊時間軸。清除後房間仍保留，Mac v0.8.2 會在同步時更新。")
+                caption = "確認清除這位住戶的紀錄"
+                if action=="remove":
+                    caption = "永久移除這位住戶與配對"
+                    detail = ("刪除此來源的住戶、通道、OAuth 配對、訂閱和私聊紀錄，重啟後也不會恢復。"
+                              "同名的其他來源、Mac 裝置配對、外部原始備份仍保留。")
                 return self.render("", "<h3>"+escape(label)+"</h3><p>"+detail+"</p>"+
-                    button("erase-"+token,"確認清除這位住戶的紀錄",password=True)+' <a href="./">取消</a>')
+                    button("erase-"+token,caption,password=True)+' <a href="./">取消</a>')
             if cleanup and re.fullmatch("erase-[a-f0-9]{48}",action):
                 try:
                     label = cleanup.execute(action[6:],fields.get("password",[""])[0])
@@ -105,7 +111,7 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                     return self.render("", "<p>確認已失效，請重新選擇。</p>")
                 except Exception:
                     return self.render("", "<p>清除未完成，請檢查副本及儲存空間後重試。</p>")
-                return self.render("", "<p>已清除紀錄："+escape(label)+"</p>")
+                return self.render("", "<p>"+escape(label)+"</p>")
             if not enabled:
                 return self.send_error(403)
             if action=="invite":
@@ -138,8 +144,9 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                 return
             status = lambda ok: "正常" if ok else "無回應"
             chat = status(healthy(sync.server_port, "/", 200))
+            active = [b for b in rpc.bindings.values() if not b.guard.stopped]
             auth = status(all(healthy(rpc.server_port, b.guard.auth_meta, 200)
-                              for b in rpc.bindings.values()))
+                              for b in active)) if active else "無住戶"
             files = None
             note = "尚未指定加密副本"
             if vault and vault.approved:
@@ -157,11 +164,11 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
 <style>body{{font:17px system-ui;margin:3em auto;padding:0 1em;max-width:34em;
 background:#f3f6f5;color:#143f41}}article{{background:white;padding:1.5em;border-radius:18px}}
 select{{max-width:100%;font:inherit;padding:.5em}}button{{font:inherit;padding:.6em;margin:.2em 0}}code{{overflow-wrap:anywhere;user-select:all}}p{{line-height:1.65;overflow-wrap:anywhere}}a{{color:#156461}}small{{color:#7e5028}}</style>
-<article><small>HA 商店安裝 · 0.8.0-dev.10</small><h1>ByMe Server</h1>
-<p>訊息服務　{chat}</p><p>MCP 授權端點（{len(rpc.bindings)} 戶）　{auth}</p>
+<article><small>HA 商店安裝 · 0.8.0-dev.11</small><h1>ByMe Server</h1>
+<p>訊息服務　{chat}</p><p>MCP 授權端點（{len(active)} 戶）　{auth}</p>
 <h2>Mac 測試連線</h2>{controls(result)}
 {cleanup_controls(files,cleanup_result)}
-<h2>加密副本</h2><p>{note}</p><p>僅驗證，不派送訊息。</p>
+<h2>加密副本</h2><p>{note}</p><p>移轉副本不派送訊息。</p>
 <p>版本更新　由 HA 應用程式商店管理</p><hr><p>{'已載入住戶副本至本機隔離路由；外部訊息派送及 Tunnel 尚未啟用。' if imported else '目前為隔離測試模式，尚未連接正式住戶、AI 或智慧家庭設備。'}</p>
 <a href="./">重新檢查服務狀態</a></article></html>""".encode()
             self.send_response(200)
