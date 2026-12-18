@@ -81,9 +81,12 @@ class TunnelTest(unittest.TestCase):
                 headers={"Content-Type":"application/x-www-form-urlencoded"})
         code=re.search('<code>([^<]+)</code>',save("invite","凱的手機","台北"))[1]
         with patch("server.devices.time.time",return_value=1704067200):
-            res=json.loads(self.call(self.api,"/v1/pair","{}",dict(self.headers(code),**{"User-Agent":"Mozilla Android 15"})))
+            res=json.loads(self.call(self.api,"/v1/pair","{}",dict(self.headers(code),**{"User-Agent":"Mozilla Android 15","CF-Connecting-IP":"1.1.1.1"})))
+        self.assertNotIn("1.1.1.1",str(res))
+        self.call(self.api,"/v1/rooms",headers={**self.headers(res["token"]),"CF-Connecting-IP":"8.8.8.8"})
         page=self.call(self.admin)
-        for value in ["凱的手機","台北","2024/01/01 08:00:00","Android"]:self.assertIn(value,page)
+        self.assertNotIn("8.8.8.8",page)
+        for value in ["1.1.1.1","凱的手機","台北","2024/01/01 08:00:00","Android"]:self.assertIn(value,page)
         self.assertNotIn(res["token"],page)
         self.assertNotIn("Mozilla Android 15",page)
         renamed=save("rename-"+res["device"],"<手機>","新竹")
@@ -105,9 +108,9 @@ class TunnelTest(unittest.TestCase):
             db.execute("INSERT INTO devices VALUES(?,?)",("1"*32,digest("existing")))
         dev=Devices(path)
         self.assertTrue(dev.valid("existing","Mac"))
-        self.assertEqual(dev.paired(),[("1"*32,"","",None,"Mac")])
+        self.assertEqual(dev.paired(),[("1"*32,"","",None,"Mac",None)])
         dev.describe("1"*32,"書房電腦","家裡")
-        self.assertEqual(Devices(path).paired(),[("1"*32,"書房電腦","家裡",None,"Mac")])
+        self.assertEqual(Devices(path).paired(),[("1"*32,"書房電腦","家裡",None,"Mac",None)])
 
     def test_boundaries(self):
         self.call(self.admin,status=403)
@@ -158,3 +161,20 @@ class TunnelTest(unittest.TestCase):
                 headers={"Content-Type":"application/x-www-form-urlencoded"}))
             self.assertEqual(db.execute("SELECT count(*) FROM messages").fetchone()[0],0)
             self.assertIn("確認已失效",self.form(token,csrf))
+
+
+class PairingAddress(unittest.TestCase):
+    def test_header_validation(self):
+        from email.message import Message
+        from server.devices import pairing_ip
+        headers=Message()
+        headers["X-Forwarded-For"]="8.8.8.8"
+        self.assertIsNone(pairing_ip(headers))
+        for bad in ("127.0.0.1","172.30.32.2","::1","1.1.1.1, 8.8.8.8","::ffff:192.168.1.1","invalid"):
+            headers["CF-Connecting-IP"]=bad
+            self.assertIsNone(pairing_ip(headers))
+            del headers["CF-Connecting-IP"]
+        headers["CF-Connecting-IP"]="2606:4700:4700:0::1111"
+        self.assertEqual(pairing_ip(headers),"2606:4700:4700::1111")
+        headers["CF-Connecting-IP"]="1.1.1.1"
+        self.assertIsNone(pairing_ip(headers))

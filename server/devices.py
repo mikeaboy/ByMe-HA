@@ -1,5 +1,6 @@
 """One-use pairing for the isolated test service."""
 import hashlib
+import ipaddress
 import secrets
 import sqlite3
 import time
@@ -8,6 +9,18 @@ from contextlib import contextmanager
 
 def digest(token):
     return hashlib.sha256(token.encode("ascii")).digest()
+
+
+def pairing_ip(headers):
+    """Advisory Cloudflare-reported address only, never an authorization signal."""
+    values=headers.get_all("CF-Connecting-IP",[])
+    if len(values)!=1 or "%" in values[0]:return None
+    try:
+        ip=ipaddress.ip_address(values[0].strip())
+    except ValueError:return None
+    if ip.version==6 and ip.ipv4_mapped:ip=ip.ipv4_mapped
+    if not ip.is_global or ip.is_multicast or ip.is_reserved:return None
+    return str(ip)
 
 
 def device_type(agent, browser=False):
@@ -36,7 +49,7 @@ class Devices:
             """)
 
             db.execute("BEGIN IMMEDIATE")
-            for table,columns in (("devices",("name TEXT","place TEXT","paired_at INTEGER","kind TEXT")),
+            for table,columns in (("devices",("name TEXT","place TEXT","paired_at INTEGER","kind TEXT","pair_ip TEXT")),
                                   ("invitations",("name TEXT","place TEXT"))):
                 existing={r[1] for r in db.execute("PRAGMA table_info("+table+")")}
                 for column in columns:
@@ -59,7 +72,7 @@ class Devices:
             db.execute("INSERT INTO invitations(code,expires,name,place) VALUES (?,?,?,?)", (digest(code), time.time()+180,label(name),label(place)))
         return code
 
-    def redeem(self, code, kind=""):
+    def redeem(self, code, kind="", pair_ip=None):
         with self.transaction() as db:
             db.execute("BEGIN IMMEDIATE")
             record=db.execute("SELECT name,place FROM invitations WHERE code=? AND expires>?",
@@ -67,8 +80,8 @@ class Devices:
             if not record:return None
             db.execute("DELETE FROM invitations WHERE code=?",(digest(code),))
             device, token = secrets.token_hex(16), secrets.token_urlsafe(32)
-            db.execute("INSERT INTO devices(id,fingerprint,name,place,paired_at,kind) VALUES (?,?,?,?,?,?)",
-                       (device,digest(token),record[0],record[1],int(time.time()),kind))
+            db.execute("INSERT INTO devices(id,fingerprint,name,place,paired_at,kind,pair_ip) VALUES (?,?,?,?,?,?,?)",
+                       (device,digest(token),record[0],record[1],int(time.time()),kind,pair_ip))
             return dict(device=device, token=token)
 
     def valid(self, token, kind=""):
@@ -85,7 +98,7 @@ class Devices:
 
     def paired(self):
         with self.transaction() as db:
-            return db.execute("""SELECT id,coalesce(name,''),coalesce(place,''),paired_at,coalesce(kind,'')
+            return db.execute("""SELECT id,coalesce(name,''),coalesce(place,''),paired_at,coalesce(kind,''),pair_ip
                 FROM devices ORDER BY rowid DESC""").fetchall()
 
     def logout(self, token):

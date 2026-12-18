@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from uuid import UUID
 from .chat_content import validate, split, decode, named
-from .devices import Devices, device_type
+from .devices import Devices, device_type, pairing_ip
 from . import mcp
 
 
@@ -116,7 +116,7 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                     size = int(self.headers["Content-Length"])
                     if size > 64 or json.loads(self.rfile.read(size)) != {}:
                         return self.respond(400, {})
-                issued = devices.redeem(token,kind)
+                issued = devices.redeem(token,kind,pairing_ip(self.headers) if tunnel_host else None)
                 if browser and issued:
                     return self.respond(200,{"ok":True},session=issued["token"])
                 return self.respond(200 if issued else 401, issued or {})
