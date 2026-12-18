@@ -23,6 +23,24 @@ def pairing_ip(headers):
     return str(ip)
 
 
+def pairing_location(headers):
+    """Use only the visitor network reported for this pairing. No external lookup."""
+    if not pairing_ip(headers):return None
+    def field(key):
+        values=headers.get_all(key,[])
+        if len(values)!=1:return ""
+        try:value=values[0].strip().encode("latin1").decode("utf8")
+        except UnicodeError:return ""
+        return value if len(value)<=64 and value.isprintable() else ""
+    country=field("CF-IPCountry").upper()
+    if not (country.isascii() and country.isalpha() and len(country)==2) or country=="XX":return None
+    names={"TW":"台灣","JP":"日本","US":"美國","HK":"香港","SG":"新加坡","KR":"韓國","CN":"中國"}
+    parts=[names.get(country,country)]
+    for part in (field("CF-Region"),field("CF-IPCity")):
+        if part and part not in parts:parts.append(part)
+    return " · ".join(parts)
+
+
 def device_type(agent, browser=False):
     # Use only a general label. Do not retain the user agent or request an OS hostname.
     agent=agent.lower()
@@ -49,7 +67,7 @@ class Devices:
             """)
 
             db.execute("BEGIN IMMEDIATE")
-            for table,columns in (("devices",("name TEXT","place TEXT","paired_at INTEGER","kind TEXT","pair_ip TEXT")),
+            for table,columns in (("devices",("name TEXT","place TEXT","paired_at INTEGER","kind TEXT","pair_ip TEXT","pair_location TEXT")),
                                   ("invitations",("name TEXT","place TEXT"))):
                 existing={r[1] for r in db.execute("PRAGMA table_info("+table+")")}
                 for column in columns:
@@ -72,7 +90,7 @@ class Devices:
             db.execute("INSERT INTO invitations(code,expires,name,place) VALUES (?,?,?,?)", (digest(code), time.time()+180,label(name),label(place)))
         return code
 
-    def redeem(self, code, kind="", pair_ip=None):
+    def redeem(self, code, kind="", pair_ip=None, pair_location=None):
         with self.transaction() as db:
             db.execute("BEGIN IMMEDIATE")
             record=db.execute("SELECT name,place FROM invitations WHERE code=? AND expires>?",
@@ -80,8 +98,8 @@ class Devices:
             if not record:return None
             db.execute("DELETE FROM invitations WHERE code=?",(digest(code),))
             device, token = secrets.token_hex(16), secrets.token_urlsafe(32)
-            db.execute("INSERT INTO devices(id,fingerprint,name,place,paired_at,kind,pair_ip) VALUES (?,?,?,?,?,?,?)",
-                       (device,digest(token),record[0],record[1],int(time.time()),kind,pair_ip))
+            db.execute("INSERT INTO devices(id,fingerprint,name,place,paired_at,kind,pair_ip,pair_location) VALUES (?,?,?,?,?,?,?,?)",
+                       (device,digest(token),record[0],record[1],int(time.time()),kind,pair_ip,pair_location if pair_ip else None))
             return dict(device=device, token=token)
 
     def valid(self, token, kind=""):
@@ -96,9 +114,17 @@ class Devices:
             return bool(db.execute("UPDATE devices SET name=?,place=? WHERE id=?",
                                    (label(name),label(place),device)).rowcount)
 
+    def own_pairing(self,token):
+        with self.transaction() as db:
+            row=db.execute("""SELECT name,kind,paired_at,pair_ip,pair_location
+                FROM devices WHERE fingerprint=?""",(digest(token),)).fetchone()
+            if not row:return None
+            name,kind,stamp,ip,location=row
+            return dict(name=name or kind or "未命名裝置",at=stamp,ip=ip,location=location)
+
     def paired(self):
         with self.transaction() as db:
-            return db.execute("""SELECT id,coalesce(name,''),coalesce(place,''),paired_at,coalesce(kind,''),pair_ip
+            return db.execute("""SELECT id,coalesce(name,''),coalesce(place,''),paired_at,coalesce(kind,''),pair_ip,pair_location
                 FROM devices ORDER BY rowid DESC""").fetchall()
 
     def logout(self, token):

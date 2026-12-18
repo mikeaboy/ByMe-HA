@@ -62,7 +62,7 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
         caption="產生一次性配對碼" if action=="invite" else "儲存變更"
         return (f'<form class="naming" method="post" action="./"><input type="hidden" name="csrf" value="{csrf}">'
                 f'<label>裝置名稱<input name="name" maxlength="32" value="{escape(name)}" placeholder="留空自動辨識類型"></label>'
-                f'<label>配對地點<input name="place" maxlength="32" value="{escape(place)}" placeholder="選填，例如家裡、公司"></label>'
+                f'<label>裝置備註<input name="place" maxlength="32" value="{escape(place)}" placeholder="選填，例如家裡、公司"></label>'
                 f'<button name="action" value="{escape(action)}">{caption}</button></form>')
 
     def controls(note):
@@ -73,14 +73,15 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                  "<p>Mac v0.8.0 以上已配對時會自動重連，無需重發配對碼。僅限合成資料，配對後可讀寫全部測試房間。</p>",note,
                  naming("invite"),"<h3>已配對裝置</h3>"]
         paired=devices.paired()
-        for device,name,place,stamp,kind,ip in paired:
+        for device,name,place,stamp,kind,ip,location in paired:
             title=name or kind or "未命名裝置"
             when=(datetime.fromtimestamp(stamp,timezone(timedelta(hours=8))).strftime("%Y/%m/%d %H:%M:%S")+"（台灣時間）"
                   if stamp is not None else "未記錄")
             subtitle=(escape(kind)+" · " if name and kind and name!=kind else "")+device[:12]
             lines.append(f'<section class="device"><strong>{escape(title)}</strong> <small>{subtitle}</small>'
-                         f'<p>配對時間　{when}<br>配對 IP　{escape(ip) if ip else "未記錄"}<br>配對地點　{escape(place) or "未記錄"}</p>'
-                         '<details><summary>編輯名稱與地點</summary>'+naming("rename-"+device,name,place)+'</details>'
+                         f'<p>配對時間　{when}<br>配對 IP　{escape(ip) if ip else "未記錄"}<br>配對地點（IP 推估）　{escape(location) if location else "無法判定"}</p>'
+                         +(f'<p>備註　{escape(place)}</p>' if place else "")
+                         +'<details><summary>編輯名稱與備註</summary>'+naming("rename-"+device,name,place)+'</details>'
                          +button("revoke-"+device,"撤銷裝置")+"</section>")
         if not paired:
             lines.append("<p>尚未配對</p>")
@@ -134,11 +135,11 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
             place=fields.get("place",[""])[0]
             if action=="invite":
                 try:code = devices.invite(name,place)
-                except ValueError:return self.render("<p>名稱與地點各限 32 個可顯示字元。</p>")
+                except ValueError:return self.render("<p>名稱與備註各限 32 個可顯示字元。</p>")
                 note = f"<p>三分鐘內限用一次，請勿分享。<br><code>{escape(code)}</code></p>"
             elif re.fullmatch("rename-[a-f0-9]{32}",action):
                 try:updated=devices.describe(action[7:],name,place)
-                except ValueError:return self.render("<p>名稱與地點各限 32 個可顯示字元。</p>")
+                except ValueError:return self.render("<p>名稱與備註各限 32 個可顯示字元。</p>")
                 note="<p>裝置資料已更新。</p>" if updated else "<p>找不到這台裝置。</p>"
             elif re.fullmatch("revoke-[a-f0-9]{32}",action):
                 devices.revoke(action[7:])
@@ -189,7 +190,7 @@ background:#f3f6f5;color:#143f41}}article{{background:white;padding:1.5em;border
 .naming{{display:grid;gap:.65em;padding:.8em 0}}.naming input{{box-sizing:border-box;width:100%;font:inherit;padding:.55em;margin-top:.25em;border-radius:.45em;border:1px solid #aec8c6}}
 .device{{border-top:1px solid #c3dad8;padding:1em 0;overflow-wrap:anywhere}}.device summary{{cursor:pointer;color:#156461}}.device>form button{{color:#9c3026;background:white;border:1px solid #e6c4bf;border-radius:.5em;margin-top:.8em}}
 select{{max-width:100%;font:inherit;padding:.5em}}button{{font:inherit;padding:.6em;margin:.2em 0}}code{{overflow-wrap:anywhere;user-select:all}}p{{line-height:1.65;overflow-wrap:anywhere}}a{{color:#156461}}small{{color:#7e5028}}</style>
-<article><small>HA 商店安裝 · 0.8.0-dev.28</small><h1>ByMe Server</h1>
+<article><small>HA 商店安裝 · 0.8.0-dev.29</small><h1>ByMe Server</h1>
 <p>訊息服務　{chat}</p><p>本機測試 MCP 端點（{len(active)} 戶）　{auth}</p>
 <h2>手機與 Mac 連線</h2>{controls(result)}
 {cleanup_controls(files,cleanup_result)}

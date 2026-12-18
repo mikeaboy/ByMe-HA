@@ -81,8 +81,16 @@ class TunnelTest(unittest.TestCase):
                 headers={"Content-Type":"application/x-www-form-urlencoded"})
         code=re.search('<code>([^<]+)</code>',save("invite","凱的手機","台北"))[1]
         with patch("server.devices.time.time",return_value=1704067200):
-            res=json.loads(self.call(self.api,"/v1/pair","{}",dict(self.headers(code),**{"User-Agent":"Mozilla Android 15","CF-Connecting-IP":"1.1.1.1"})))
+            res=json.loads(self.call(self.api,"/v1/pair","{}",dict(self.headers(code),**{"User-Agent":"Mozilla Android 15","CF-Connecting-IP":"1.1.1.1","CF-IPCountry":"TW","CF-IPCity":"Taipei"})))
         self.assertNotIn("1.1.1.1",str(res))
+        def own(token):
+            return json.loads(self.call(self.api,"/v1/directory",headers=self.headers(token)))["this_device"]
+        self.assertEqual(own(res["token"])["location"],"台灣 · Taipei")
+        self.assertNotIn("台北",str(own(res["token"])))
+        another=self.devices.redeem(self.devices.invite())
+        self.assertIsNone(own(another["token"])["location"])
+        self.assertIsNone(own(another["token"])["ip"])
+        self.devices.logout(another["token"])
         self.call(self.api,"/v1/rooms",headers={**self.headers(res["token"]),"CF-Connecting-IP":"8.8.8.8"})
         page=self.call(self.admin)
         self.assertNotIn("8.8.8.8",page)
@@ -92,6 +100,7 @@ class TunnelTest(unittest.TestCase):
         renamed=save("rename-"+res["device"],"<手機>","新竹")
         self.assertIn("&lt;手機&gt;",renamed)
         self.assertIn("新竹",renamed)
+        self.assertIn("台灣 · Taipei",renamed)
         self.assertIn("2024/01/01 08:00:00",renamed)
         self.assertTrue(self.devices.valid(res["token"]))
         self.form("rename-"+res["device"],"bad",403)
@@ -108,9 +117,9 @@ class TunnelTest(unittest.TestCase):
             db.execute("INSERT INTO devices VALUES(?,?)",("1"*32,digest("existing")))
         dev=Devices(path)
         self.assertTrue(dev.valid("existing","Mac"))
-        self.assertEqual(dev.paired(),[("1"*32,"","",None,"Mac",None)])
+        self.assertEqual(dev.paired(),[("1"*32,"","",None,"Mac",None,None)])
         dev.describe("1"*32,"書房電腦","家裡")
-        self.assertEqual(Devices(path).paired(),[("1"*32,"書房電腦","家裡",None,"Mac",None)])
+        self.assertEqual(Devices(path).paired(),[("1"*32,"書房電腦","家裡",None,"Mac",None,None)])
 
     def test_boundaries(self):
         self.call(self.admin,status=403)
@@ -164,6 +173,19 @@ class TunnelTest(unittest.TestCase):
 
 
 class PairingAddress(unittest.TestCase):
+    def test_client_location(self):
+        from email.message import Message
+        from server.devices import pairing_location
+        h=Message()
+        h["CF-IPCountry"]="TW"
+        self.assertIsNone(pairing_location(h))
+        h["CF-Connecting-IP"]="2606:4700:4700::1111"
+        self.assertEqual(pairing_location(h),"台灣")
+        h["CF-IPCity"]="新竹".encode().decode("latin1")
+        self.assertEqual(pairing_location(h),"台灣 · 新竹")
+        h["CF-IPCountry"]="US"
+        self.assertIsNone(pairing_location(h))
+
     def test_header_validation(self):
         from email.message import Message
         from server.devices import pairing_ip

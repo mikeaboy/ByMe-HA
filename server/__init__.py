@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from uuid import UUID
 from .chat_content import validate, split, decode, named
-from .devices import Devices, device_type, pairing_ip
+from .devices import Devices, device_type, pairing_ip, pairing_location
 from . import mcp
 
 
@@ -116,7 +116,8 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                     size = int(self.headers["Content-Length"])
                     if size > 64 or json.loads(self.rfile.read(size)) != {}:
                         return self.respond(400, {})
-                issued = devices.redeem(token,kind,pairing_ip(self.headers) if tunnel_host else None)
+                issued = devices.redeem(token,kind,pairing_ip(self.headers) if tunnel_host else None,
+                                        pairing_location(self.headers) if tunnel_host else None)
                 if browser and issued:
                     return self.respond(200,{"ok":True},session=issued["token"])
                 return self.respond(200 if issued else 401, issued or {})
@@ -136,7 +137,9 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 return self.respond(200,{"ok":True},session="" if browser else None)
             if self.path == "/v1/directory" and directory:
                 if self.command == "GET":
-                    return self.respond(200,directory.snapshot())
+                    snapshot=directory.snapshot()
+                    if persistent:snapshot["this_device"]=devices.own_pairing(token)
+                    return self.respond(200,snapshot)
                 size=int(self.headers.get("Content-Length",0))
                 if not 0<size<=8192:
                     return self.respond(413,{})

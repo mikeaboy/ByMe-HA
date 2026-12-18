@@ -358,8 +358,13 @@ function renderList(){
  const total=names().reduce((n,k)=>n+unread(k),0);
  $('#list .badge')?.remove();if(total)$('#list').append(el('span','badge',String(total)));
  if(tab==='我的'){
+  const device=directory.this_device;
+  const stamp=device?.at?at(device.at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false})+'（台灣時間）':'未記錄';
   section.append(div('note','HA 已配對。每位住戶的 AI 訂閱請在私聊中設定。'),el('p','caption','目前伺服器'),el('strong','',location.hostname),
-   el('p','caption','此裝置'),el('p','hint','本瀏覽器已記住配對。登出會撤銷此瀏覽器的授權，不影響其他裝置。'),
+   el('p','caption','此裝置'),
+   ...(device?[el('strong','',device.name),el('p','hint','配對時間　'+stamp),
+     el('p','hint','配對 IP　'+(device.ip||'未記錄')),el('p','hint','配對地點（IP 推估）　'+(device.location||'無法判定'))]:[]),
+   el('p','hint','本瀏覽器已記住配對。登出會撤銷此瀏覽器的授權，不影響其他裝置。'),
    button('登出此手機',()=>confirmAction('登出此手機？','下次使用需要新配對碼。',async()=>{await api('logout',{});logout()}),'danger'));return;
  }
  if(tab==='住戶'){
