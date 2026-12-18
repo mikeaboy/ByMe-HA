@@ -51,8 +51,9 @@ function problem(msg){
 }
 let pairing=location.hash.slice(1);
 history.replaceState(null,'',location.pathname);
-localStorage.removeItem('byme-test-cache');
-let token=sessionStorage.getItem('byme-device'),generation=0,tab='聊天',room=null,filter='全部',query='',healthy=false;
+try{localStorage.removeItem('byme-test-cache')}catch{}
+function forgetLegacy(){try{sessionStorage.removeItem('byme-device')}catch{}}
+let connected=false,generation=0,tab='聊天',room=null,filter='全部',query='',healthy=false;
 let directory={rooms:{},cards:{},groups:{},pending:[]},messages=[],inflight,signature='',sending=false;
 const drafts=new Map(),pending=new Map(),reads=new Map();
 const isGroup=k=>k.startsWith('group:'),names=()=>Object.keys(directory.rooms),people=()=>names().filter(k=>!isGroup(k));
@@ -75,18 +76,19 @@ function avatar(k,mini=false){
 }
 function emoji(k){return directory.cards[k]?.icon||({'direct:nakul':'🐶','direct:codex':'🤖'})[k]||'🐱'}
 function logout(message=''){
- generation++;token=null;sessionStorage.removeItem('byme-device');sheet.close();room=null;
+ generation++;connected=false;forgetLegacy();sheet.close();room=null;
  messages=[];directory={rooms:{},cards:{},groups:{},pending:[]};reads.clear();drafts.clear();pending.clear();
  tab='聊天';query='';filter='全部';signature='';healthy=false;inflight=null;pairPage(message);
 }
-async function api(path,body,auth=token){
+async function api(path,body,auth=null){
  const gen=generation;
  let res;
  try{
-  res=await fetch('/v1/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+auth,'X-ByMe-Client':'mobile','X-ByMe-Group':'turns','Content-Type':'application/json'},cache:'no-store',redirect:'error',body:body?JSON.stringify(body):undefined});
+  res=await fetch('/v1/'+path,{method:body?'POST':'GET',credentials:'same-origin',headers:{...(auth?{Authorization:'Bearer '+auth}:{}),'X-ByMe-Session':'browser','X-ByMe-Client':'mobile','X-ByMe-Group':'turns','Content-Type':'application/json'},cache:'no-store',redirect:'error',body:body?JSON.stringify(body):undefined});
  }catch{throw Error('連不上 HA，請確認網路後再試。')}
  if(gen!==generation)throw Error('連線已變更');
  if(res.status===401){
+  if(path==='session')return {value:{ok:false}};
   if(path!=='pair')logout('裝置授權已失效，請重新配對。');
   throw Error('請使用 HA 新產生的一次性配對碼。');
  }
@@ -107,11 +109,13 @@ function pairPage(message=''){
   submit.disabled=true;error.textContent='配對中…';
   try{
    const {value}=await api('pair',{},key);
-   if(!value.token)throw Error('配對回應無效');
-   code.value='';token=value.token;sessionStorage.setItem('byme-device',token);start();
+   if(!value.ok)throw Error('配對回應無效，請更新 ByMe Server。');
+   code.value='';
+   if(!(await api('session',{})).value.ok)throw Error('瀏覽器未保存授權。請允許此網站使用 Cookie 後再配對。');
+   forgetLegacy();start();
   }catch(e){error.textContent=e.message;submit.disabled=false}
  };
- main.replaceChildren(div('hero',img(),el('h1','','歡迎回到 ByMe'),el('p','','在 HA 開啟 ByMe Server，按「產生一次性配對碼」，讓手機和電腦共用聊天室。'),form,el('small','','僅在此分頁保留登入。請勿輸入 HA 密碼或 Tunnel Token。')));
+ main.replaceChildren(div('hero',img(),el('h1','','歡迎回到 ByMe'),el('p','','在 HA 開啟 ByMe Server，按「產生一次性配對碼」，讓手機和電腦共用聊天室。'),form,el('small','','此瀏覽器會保留登入，請只在私人裝置配對。請勿輸入 HA 密碼或 Tunnel Token。')));
  if(pairing&&!message&&!generation){code.value=pairing;pairing='';form.requestSubmit()}
 }
 function signal(){
@@ -144,10 +148,10 @@ async function pull(){
  signal();
 }
 async function sync(force=false){
- if(!token)return;
- if(inflight){await inflight;if(!force||!token)return}
+ if(!connected)return;
+ if(inflight){await inflight;if(!force||!connected)return}
  const gen=generation;
- const job=pull().catch(e=>{if(gen===generation){healthy=false;signal();if(force&&token)problem(e.message)}});
+ const job=pull().catch(e=>{if(gen===generation){healthy=false;signal();if(force&&connected)problem(e.message)}});
  inflight=job;await job;if(inflight===job)inflight=null;
 }
 async function change(body){
@@ -229,7 +233,7 @@ function renderList(){
  $('#list .badge')?.remove();if(total)$('#list').append(el('span','badge',String(total)));
  if(tab==='我的'){
   section.append(div('note','HA 已配對。每位住戶的 AI 訂閱請在私聊中設定。'),el('p','caption','目前伺服器'),el('strong','',location.hostname),
-   el('p','caption','此裝置'),el('p','hint','關閉分頁後需重新配對。登出會撤銷這支手機的裝置權杖，不影響電腦。'),
+   el('p','caption','此裝置'),el('p','hint','本瀏覽器已記住配對。登出會撤銷此瀏覽器的授權，不影響其他裝置。'),
    button('登出此手機',()=>confirmAction('登出此手機？','下次使用需要新配對碼。',async()=>{await api('logout',{});logout()}),'danger'));return;
  }
  if(tab==='住戶'){
@@ -388,7 +392,24 @@ function renderChat(){
  }
  if(bottom)main.scrollTop=main.scrollHeight;
 }
-function start(){go('聊天');sync(true)}
+function start(){connected=true;pairing='';go('聊天');sync(true)}
+async function restore(){
+ try{
+  if((await api('session',{})).value.ok){forgetLegacy();start();return}
+  let old;
+  try{old=sessionStorage.getItem('byme-device')}catch{}
+  if(old&&/^[\w-]{43}$/.test(old)){
+   if((await api('session',{},old)).value.ok){
+    if(!(await api('session',{})).value.ok)throw Error('請允許 ByMe 使用 Cookie。');
+    forgetLegacy();start();return;
+   }
+   forgetLegacy();
+  }
+  pairPage();
+ }catch(e){
+  main.replaceChildren(div('hero',img(),el('p','',e.message),button('重試連線',restore,'primary')));
+ }
+}
 // iOS leaves the layout viewport behind the keyboard.
 function fitKeyboard(){
  if(window.visualViewport && CSS.supports('height','100dvh')){
@@ -399,6 +420,6 @@ function fitKeyboard(){
 }
 window.visualViewport?.addEventListener('resize',fitKeyboard);
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
-if(token&&!pairing)start();else pairPage();
+restore();
 setInterval(()=>{if(!document.hidden)sync()},4000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});

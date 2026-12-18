@@ -1,6 +1,7 @@
 """Shared HA device API and explicitly authorized private MCP routes."""
 from pathlib import Path
 import hmac
+import re
 import hashlib
 import json
 import sqlite3
@@ -40,10 +41,13 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
         def log_message(self, *args):
             pass
 
-        def respond(self, code, value, prior=None):
+        def respond(self, code, value, prior=None, *, session=None):
             data = json.dumps(value).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
+            if session is not None:
+                age=15552000 if session else 0
+                self.send_header("Set-Cookie",f"__Host-byme-device={session}; Path=/; Max-Age={age}; Secure; HttpOnly; SameSite=Strict")
             if prior is not None:
                 self.send_header("ByMe-Prior-Count", str(prior))
                 self.send_header("ByMe-Room-Count", str(len(rooms)))
@@ -90,28 +94,45 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 return
             if self.command == "POST" and len(self.headers.get_all("Content-Length", [])) != 1:
                 return self.respond(400, {})
-            if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Authorization", [])) != 1:
-                return self.respond(400, {})
-            header = self.headers["Authorization"]
-            if not header.isascii() or not header.startswith("Bearer "):
-                return self.respond(401, {})
-            token = header[7:]
+            browser = bool(tunnel_host and self.headers.get_all("X-ByMe-Session")==["browser"])
+            if browser and self.command=="POST" and self.headers.get_all("Origin")!=["https://"+tunnel_host]:
+                return self.respond(403,{})
+            auth=self.headers.get_all("Authorization",[])
+            if self.headers.get("Transfer-Encoding") or len(auth)>1:
+                return self.respond(400,{})
+            if browser and not auth and self.path!="/v1/pair":
+                cookies=re.findall(r"(?:^|;\s*)__Host-byme-device=([A-Za-z0-9_-]{43})(?=;|$)",
+                                   "; ".join(self.headers.get_all("Cookie",[])))
+                if len(cookies)!=1:return self.respond(401,{})
+                token=cookies[0]
+            else:
+                if not auth:return self.respond(400,{})
+                if not auth[0].isascii() or not auth[0].startswith("Bearer "):
+                    return self.respond(401,{})
+                token=auth[0][7:]
             if persistent and self.command == "POST" and self.path == "/v1/pair":
                 if tunnel_host:
                     size = int(self.headers["Content-Length"])
                     if size > 64 or json.loads(self.rfile.read(size)) != {}:
                         return self.respond(400, {})
                 issued = devices.redeem(token)
+                if browser and issued:
+                    return self.respond(200,{"ok":True},session=issued["token"])
                 return self.respond(200 if issued else 401, issued or {})
             valid = devices.valid(token) if persistent else any(
                 hmac.compare_digest(token, item) for item in devices)
             if not valid:
                 return self.respond(401, {})
+            if browser and self.command=="POST" and self.path=="/v1/session":
+                size=int(self.headers["Content-Length"])
+                if size>64 or json.loads(self.rfile.read(size))!={} or not re.fullmatch(r"[A-Za-z0-9_-]{43}",token):
+                    return self.respond(400,{})
+                return self.respond(200,{"ok":True},session=token)
             if self.command == "GET" and self.path == "/v1/rooms":
                 return self.respond(200, rooms if isinstance(rooms, dict) else {k:k for k in rooms})
             if self.command=="POST" and self.path=="/v1/logout" and persistent:
                 devices.logout(token)
-                return self.respond(200,{"ok":True})
+                return self.respond(200,{"ok":True},session="" if browser else None)
             if self.path == "/v1/directory" and directory:
                 if self.command == "GET":
                     return self.respond(200,directory.snapshot())

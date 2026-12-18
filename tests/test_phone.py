@@ -69,3 +69,51 @@ class Phone(test_remote.TunnelTest):
         with patch("server.directory.time.time",return_value=1):
             ticket=self.op("invite")["ticket"]
         self.op("admit",400,ticket=ticket,card={"ticket":ticket,"name":"過期","icon":"🐭"})
+
+
+class BrowserPairing(test_remote.TunnelTest):
+    test_boundaries = test_pair_revoke = test_panel_matches_store_version = test_cleanup_review_and_single_use = None
+
+    def browser(self,path,auth=None,cookie=None,expected=200,origin=True,port=None):
+        from http.client import HTTPConnection
+        headers={"Host":self.host,"X-Forwarded-Proto":"https","Content-Type":"application/json",
+                 "X-ByMe-Session":"browser"}
+        if auth:headers["Authorization"]="Bearer "+auth
+        if cookie:headers["Cookie"]=cookie
+        if origin:headers["Origin"]="https://"+self.host
+        conn=HTTPConnection("127.0.0.1",port or self.api,timeout=3)
+        try:
+            post=path not in ("rooms","directory")
+            conn.request("POST" if post else "GET","/v1/"+path,"{}" if post else None,headers)
+            response=conn.getresponse()
+            data=json.loads(response.read())
+            self.assertEqual(response.status,expected)
+            self.assertNotIn("token",data)
+            return response.getheader("Set-Cookie","")
+        finally:conn.close()
+
+    def test_persistence_restart_and_logout(self):
+        from server import Devices,make_server
+        self.browser("session",expected=401)
+        result=self.browser("pair",auth=self.devices.invite())
+        for attr in ["__Host-byme-device=","Path=/","HttpOnly","Secure","SameSite=Strict","Max-Age=15552000"]:
+            self.assertIn(attr,result)
+        cookie=result.split(";")[0]
+        self.browser("directory",cookie=cookie,origin=False)
+        reopened=Devices(self.home/"devices.sqlite")
+        port=self.serve(make_server(self.home/"messages.sqlite",reopened,self.rooms,
+                                    tunnel_host=self.host,tunnel_port=0))
+        self.assertEqual(self.browser("session",cookie=cookie,port=port),result)
+        self.browser("logout",cookie=cookie,origin=False,expected=403)
+        self.assertIn("Max-Age=0",self.browser("logout",cookie=cookie))
+        self.browser("session",cookie=cookie,port=port,expected=401)
+
+    def test_migrate_and_remote_revoke(self):
+        device=self.devices.redeem(self.devices.invite())
+        cookie=self.browser("session",auth=device["token"]).split(";")[0]
+        self.assertEqual(self.devices.ids(),[device["device"]])
+        self.browser("rooms",cookie=cookie)
+        self.call(self.api,"/v1/rooms",headers={"Host":self.host,"X-Forwarded-Proto":"https","Cookie":cookie},status=400)
+        self.devices.revoke(device["device"])
+        self.browser("directory",cookie=cookie,expected=401)
+        self.browser("session",auth=device["token"],expected=401)

@@ -13,7 +13,7 @@ def test_host(options, imported):
 
 
 def allowed(request, host):
-    # Routing checks, not authentication. Every route also requires a bearer.
+    # Routing checks, not authentication. Device APIs also require authenticated requests.
     if (request.headers.get_all("Host") != [host] or
             request.headers.get_all("X-Forwarded-Proto") != ["https"] or
             request.headers.get_all("Transfer-Encoding") or
@@ -22,6 +22,6 @@ def allowed(request, host):
     if request.command == "GET":
         return request.path in ("/mobile","/v1/rooms","/v1/directory","/mobile/","/mobile/app.js","/mobile/style.css","/mobile/icon.svg","/mobile/manifest.webmanifest") or bool(re.fullmatch(r"/v1/messages\?after=[0-9]{1,19}",request.path))
     lengths = request.headers.get_all("Content-Length", [])
-    return (request.command == "POST" and request.path in ("/v1/pair","/v1/messages","/v1/directory","/v1/logout")
+    return (request.command == "POST" and request.path in ("/v1/pair","/v1/session","/v1/messages","/v1/directory","/v1/logout")
             and len(lengths)==1 and lengths[0].isdecimal() and len(lengths[0])<=5
             and 0<int(lengths[0])<=65536 and request.headers.get_content_type()=="application/json")
