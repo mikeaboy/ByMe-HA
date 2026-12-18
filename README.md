@@ -1,6 +1,8 @@
 # ByMe-HA · HA 應用程式商店測試版
 
-[安裝及更新](server/DOCS.md) · [版本紀錄](server/CHANGELOG.md)
+ByMe-HA 是 ByMe 主專案，負責 HA 服務與整體驗收。ByMe Mac 是用戶端子專案。
+
+[專案總進度](PROJECT_STATUS.md) · [安裝及更新](server/DOCS.md) · [版本紀錄](server/CHANGELOG.md)
 
 對外僅發布 ByMe Server。HA Supervisor 負責從本儲存庫取得版本資訊並建置映像，無需額外的更新器或 GitHub Token。Codex 與舊版更新器目錄只保留開發範例，不會出現在商店。
 
