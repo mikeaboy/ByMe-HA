@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
+from . import activity
 
 
 class Directory:
@@ -15,6 +16,8 @@ class Directory:
         self.links = None
         with closing(sqlite3.connect(path)) as db, db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS resident_events(room TEXT,at REAL,phase TEXT,summary TEXT);
+                CREATE INDEX IF NOT EXISTS resident_event_room ON resident_events(room,at);
                 CREATE TABLE IF NOT EXISTS cards(room TEXT PRIMARY KEY, name TEXT, data TEXT);
                 CREATE TABLE IF NOT EXISTS invitations_mobile(ticket TEXT PRIMARY KEY, expires INTEGER);
                 CREATE TABLE IF NOT EXISTS circles(room TEXT PRIMARY KEY, name TEXT, members TEXT);
@@ -49,6 +52,7 @@ class Directory:
             raise ValueError()
         op=body.get("op")
         with self.lock, closing(sqlite3.connect(self.path)) as db:
+            if op=="activity":return activity.history(self,body.get("room"))
             if op in ("setup_subscription","disconnect_subscription"):
                 if not self.links:raise ValueError("訂閱入口未啟用，請檢查 HA 版本和 mac_test_host。")
                 if op=="setup_subscription":return self.links.setup(body.get("room"))

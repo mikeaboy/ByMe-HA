@@ -43,7 +43,7 @@ class PrivateLinks(unittest.TestCase):
                 try:
                     def api(path,body=None):
                         return json.loads(p.http("/v1/"+path,json.dumps(body) if body else None,
-                            {"Authorization":"Bearer "+token,"Content-Type":"application/json"})[1])
+                            {"Authorization":"Bearer "+token,"Content-Type":"application/json","X-ByMe-Group":"turns"})[1])
                     def send(text,target=room):
                         api("messages",dict(room=target,body=text,id=str(uuid4())))
                     send("before")
@@ -65,6 +65,11 @@ class PrivateLinks(unittest.TestCase):
                     self.assertIn("error",p.call(key,"events/subscribe",dict(sub,arguments={"room":"demo"})))
                     self.assertIn("result",p.call(key,"events/subscribe",sub))
                     self.assertEqual(api("directory")["presence"][room],"online")
+                    p.tool(key,"record_activity",run_id="r1",phase="started",summary="測試摘要")
+                    def history(k):
+                        return api("directory",dict(op="activity",room=k))["events"]
+                    self.assertTrue(any(x["summary"]=="測試摘要" for x in history(room)))
+                    self.assertEqual(history(other),[])
                     send("hidden",other)
                     send("hello")
                     mid=p.events[key].get(timeout=4)
@@ -76,11 +81,69 @@ class PrivateLinks(unittest.TestCase):
                         time.sleep(.05)
                     self.assertEqual((rows[-1]["room"],rows[-1]["body"]),(room,"reply"))
                     self.assertTrue(p.events[key].empty())
+                    # Two AI accounts, a third excluded member, and a retry of the same post.
+                    import queue
+                    key2=other.split(":")[1]
+                    p.urls[key2]="https://chatgpt.com/test-only/"+key2
+                    p.keys[p.urls[key2]]=b"z"*32
+                    p.events[key2]=queue.Queue()
+                    p.authorize(key2)
+                    second=dict(sub,delivery=dict(mode="webhook",url=p.urls[key2],
+                        secret="whsec_"+base64.b64encode(p.keys[p.urls[key2]]).decode()))
+                    self.assertIn("result",p.call(key2,"events/subscribe",second))
+                    third=add("C")
+                    group=api("directory",dict(op="group",name="AB",members=[room,other]))["room"]
+                    outside=api("directory",dict(op="group",name="BC",members=[other,third]))["room"]
+                    send("other group",outside)
+                    isolated=p.events[key2].get(timeout=4)
+                    self.assertTrue(p.events[key].empty())
+                    p.tool(key2,"read_message",id=isolated)
+                    p.tool(key2,"send_message",reply_to=isolated,text="BC only")
+                    p.http("/v1/messages",json.dumps(dict(room=group,body="legacy",id=str(uuid4()))),{"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+                    post=dict(room=group,body="group question",id=str(uuid4()))
+                    for _ in range(2):api("messages",post)
+                    time.sleep(.7)
+                    order=[k for k in (key,key2) if not p.events[k].empty()]
+                    self.assertEqual(len(order),1)
+                    first=order[0]
+                    last=key if first==key2 else key2
+                    event=p.events[first].get(timeout=2)
+                    text=str(p.tool(first,"read_message",id=event))
+                    self.assertIn("group question",text)
+                    for secret in ("other group","hidden","hello","legacy"):
+                        self.assertNotIn(secret,text)
+                    send("new input",group)
+                    self.assertTrue(p.events[last].empty())
+                    p.tool(first,"send_message",reply_to=event,text="first answer")
+                    event2=p.events[last].get(timeout=4)
+                    text=str(p.tool(last,"read_message",id=event2))
+                    self.assertIn("first answer",text)
+                    self.assertIn("new input",text)
+                    p.tool(last,"send_message",reply_to=event2,text="next answer")
+                    time.sleep(.8)
+                    rows=api("messages?after=0")
+                    self.assertEqual([x["room"] for x in rows if "answer" in x["body"]],[group,group])
+                    self.assertFalse(any(x["body"]=="first answer" for x in rows))
+                    for _ in range(2):
+                        for attempt in range(100):
+                            jobs=[k for k in (key,key2) if not p.events[k].empty()]
+                            if jobs:break
+                            time.sleep(.05)
+                        self.assertEqual(len(jobs),1)
+                        k=jobs[0]
+                        job=p.events[k].get(timeout=2)
+                        p.tool(k,"read_message",id=job)
+                        p.tool(k,"send_message",reply_to=job,text="ok")
+                    time.sleep(.6)
+                    self.assertTrue(p.events[key].empty() and p.events[key2].empty())
                     links.close()
                     links=Subscriptions(directory,host,p.receive)
                     server.bindings[key]=links.links[room]
                     self.assertEqual(api("directory")["presence"][room],"online")
+                    self.assertIn("已回覆",[x["phase"] for x in history(room)])
+                    self.assertNotIn("hello",str(history(room)))
                     links.clear_messages(room)
+                    self.assertNotIn("測試摘要",str(history(room)))
                     p.call(key,"events/unsubscribe",sub)
                     self.assertEqual(api("directory")["presence"][room],"offline")
                     send("while unsubscribed")
@@ -91,6 +154,7 @@ class PrivateLinks(unittest.TestCase):
                     api("directory",dict(op="disconnect_subscription",room=room))
                     p.http(link.route,expected=404)
                     self.assertIn(room,api("directory")["cards"])
+                    self.assertEqual(history(room)[0]["phase"],"撤銷授權")
                     api("directory",dict(op="unlink",room=other))
                     self.assertNotIn(other,links.links)
                 finally:

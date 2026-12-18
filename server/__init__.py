@@ -157,14 +157,21 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 text_only(body)
                 if room not in rooms or str(UUID(mid)) != mid:
                     return self.respond(400, {})
+                group=(room.startswith("group:") and directory and directory.links
+                       and self.headers.get("X-ByMe-Group")=="turns")
+                if group:
+                    eligible={k for k,state in directory.links.presence().items() if state=="online"}
                 db.execute("BEGIN IMMEDIATE")
                 if db.execute("SELECT 1 FROM removed_rooms WHERE room=?",(room,)).fetchone():
                     return self.respond(400,{})
-                db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
+                inserted=db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
                            (mid, room, body))
                 row = dict(db.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone())
                 if any(row[k] != v for k, v in msg.items()):
                     return self.respond(409, {})
+                if group and inserted.rowcount:
+                    from .group_turns import enqueue
+                    enqueue(db,room,row["seq"],eligible)
                 db.commit()
                 self.respond(200, row)
 

@@ -7,7 +7,7 @@ import sqlite3
 import threading
 import time
 
-from . import mcp
+from . import mcp, activity, group_turns
 from .bridge import Relay
 from .residents import Binding, Resident
 
@@ -27,6 +27,7 @@ class Subscriptions:
         with closing(sqlite3.connect(self.store)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS private_links(
                 room TEXT PRIMARY KEY, host TEXT, route TEXT, floor INTEGER)""")
+            group_turns.install(db)
             rows = db.execute("""SELECT room,route FROM private_links
                 JOIN cards USING(room) WHERE host=? AND room NOT IN
                 (SELECT room FROM removed_rooms)""",(host,)).fetchall()
@@ -34,6 +35,9 @@ class Subscriptions:
             if room in directory.rooms:
                 self.attach(room,route)
         directory.links = self
+        thread=threading.Thread(target=group_turns.run,args=(self,),daemon=True)
+        self.threads.append(thread)
+        thread.start()
 
     def attach(self,room,route):
         Resident(room.split(":")[1],room,route,"https://"+self.host)
@@ -92,6 +96,8 @@ class Subscriptions:
         with link.access:
             link.guard.revoke()
             with closing(sqlite3.connect(self.store)) as db, db:
+                activity.archive(db,room,link)
+                db.execute("DELETE FROM group_turns WHERE member=?",(room,))
                 db.execute("DELETE FROM private_links WHERE room=?",(room,))
             self.links.pop(room)
             self.routes={k:v for k,v in self.routes.items() if v[1] is not link}
@@ -105,6 +111,7 @@ class Subscriptions:
             db.execute("ATTACH DATABASE ? AS saved",(str(link.archive),))
             for table in ("inbox","msg","kinds","saved.direct","saved.notices","saved.work_journal"):
                 db.execute("DELETE FROM "+table)
+            db.execute("DELETE FROM trace WHERE op IN ('read','replied','created_chat','created_group','group_timeout','group_failed','notice')")
             link.guard.reset_inbox=True
 
     def active(self,link):

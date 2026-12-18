@@ -188,7 +188,7 @@ class Probe:
             return dict(protocolVersion="2025-03-26",capabilities={"tools":{},"events":{}},
                         serverInfo=dict(name="ByMe Events Probe",version="0.6.3"))
         if method=="events/list":
-            return {"events":[dict(name=EVENT,description=("Private ByMe messages for this authorized resident only. Use room=private." if self.private else "Synthetic test only. Use room=demo."),
+            return {"events":[dict(name=EVENT,description=("ByMe direct and group turns addressed to this authorized resident. Use room=private." if self.private else "Synthetic test only. Use room=demo."),
                 delivery=["webhook"],inputSchema=schema("room"),payloadSchema=schema("room","id"))]}
         if method in ("events/subscribe","events/unsubscribe"):
             self.log("subscribe_received" if method=="events/subscribe" else "unsubscribe_received")
@@ -587,7 +587,7 @@ class GateHTTP:
             return self.response(400,dict(error="invalid_request"))
         diag("AUTH_FORM_READY")
         return self.response(200,f"""<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><title>ByMe 授權</title>
-        <h2>連結 ChatGPT 與 ByMe</h2><p>允許讀取此住戶的指定私聊訊息、回覆、發送通知及管理事件訂閱。</p>
+        <h2>連結 ChatGPT 與 ByMe</h2><p>允許讀取此住戶的指定私聊與所在群組新對話、回覆、發送通知及管理事件訂閱。</p>
         <p>只在你親自從 ChatGPT 開始連線、網址正確時繼續。到 ByMe 的住戶私聊點「設定訂閱」，取得 AI 授權碼。請勿把配對碼傳給任何人。</p>
         <form action="{g.prefix}/approve" method="post"><input type="hidden" name="nonce" value="{nonce}">
         <input name="pin" type="password" autocomplete="off" required placeholder="一次性配對碼">

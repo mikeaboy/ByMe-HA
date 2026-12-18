@@ -29,6 +29,8 @@ def clear_room(db, room):
     db.execute("PRAGMA secure_delete=ON")
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dispatch'").fetchone():
         db.execute("DELETE FROM dispatch WHERE id IN (SELECT id FROM messages WHERE room=?)",(room,))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='resident_events'").fetchone():
+        db.execute("DELETE FROM resident_events WHERE room=?",(room,))
     db.execute("DELETE FROM messages WHERE room=?",(room,))
 
 
