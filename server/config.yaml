@@ -1,13 +1,16 @@
 name: ByMe Server
 slug: byme_server
 description: 隔離測試服務，尚未連接正式住戶。
-version: "0.8.0-dev.5"
+version: "0.8.0-dev.6"
 arch: [aarch64]
 startup: application
 boot: manual
 init: false
 options: {}
-schema: {}
+schema:
+  import_sha256: "str?"
+map:
+  - "addon_config:ro"
 ingress: true
 ingress_port: 8099
 panel_icon: mdi:forum-outline

@@ -9,3 +9,7 @@
 ## 資料與限制
 
 這是手動啟動的 ARM64 測試服務。只有狀態頁透過 HA Ingress 提供。測試資料位於此 App 自己的 /data/byme-test。Local App 和商店版有各自的資料夾，不會自動移轉住戶、授權或聊天紀錄。請勿輸入真實資料。若需要回退至先前的本機測試版，先停止商店版，再啟動原本的 Local App。
+
+## 加密副本驗證
+
+首次啟動會在 App 的 `/data/resident-vault/recipient.pem` 建立本機 RSA 接收金鑰。Ingress 頁只提供公鑰下載。Mac 使用公鑰加密副本後，把預期 SHA-256 填入 HA 的 `import_sha256` 選項，並將密文放入設定資料夾的 `incoming/<sha256>.sealed`。App 只做完整性與資料格式檢查，不會啟用正式 MCP 路由或接收舊訊息。HA 的 `/data` 由 Supervisor 管理且不經公開 Ingress。

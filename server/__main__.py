@@ -1,4 +1,5 @@
 """Manual, loopback-only HA development service with synthetic resident."""
+import json
 import os
 import signal
 import threading
@@ -27,7 +28,11 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
         sync = stack.enter_context(make_server(store, devices, rooms))
         listeners = [rpc, sync]
         if ingress:
-            listeners.append(stack.enter_context(panel(rpc, sync)))
+            from .vault import Vault
+            options = json.loads(Path("/data/options.json").read_bytes())
+            vault = Vault(Path("/data/resident-vault"), Path("/config/incoming"),
+                          options.get("import_sha256"))
+            listeners.append(stack.enter_context(panel(rpc, sync, vault=vault)))
         for listener in listeners:
             worker = threading.Thread(target=listener.serve_forever, args=(0.05,))
             worker.start()
