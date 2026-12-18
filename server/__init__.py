@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from uuid import UUID
 from .chat_content import validate, split, decode, named
-from .devices import Devices
+from .devices import Devices, device_type
 from . import mcp
 
 
@@ -110,16 +110,17 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 if not auth[0].isascii() or not auth[0].startswith("Bearer "):
                     return self.respond(401,{})
                 token=auth[0][7:]
+            kind=device_type(self.headers.get("User-Agent",""),browser)
             if persistent and self.command == "POST" and self.path == "/v1/pair":
                 if tunnel_host:
                     size = int(self.headers["Content-Length"])
                     if size > 64 or json.loads(self.rfile.read(size)) != {}:
                         return self.respond(400, {})
-                issued = devices.redeem(token)
+                issued = devices.redeem(token,kind)
                 if browser and issued:
                     return self.respond(200,{"ok":True},session=issued["token"])
                 return self.respond(200 if issued else 401, issued or {})
-            valid = devices.valid(token) if persistent else any(
+            valid = devices.valid(token,kind) if persistent else any(
                 hmac.compare_digest(token, item) for item in devices)
             if not valid:
                 return self.respond(401, {})

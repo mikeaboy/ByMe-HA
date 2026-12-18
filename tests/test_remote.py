@@ -73,6 +73,42 @@ class TunnelTest(unittest.TestCase):
         self.form("revoke-"+res["device"],self.csrf)
         self.call(self.api,"/v1/rooms",headers=headers,status=401)
 
+    @patch("server.ingress.SUPERVISOR","127.0.0.1")
+    def test_device_info(self):
+        self.invite()
+        def save(action,name,place):
+            return self.call(self.admin,body=urlencode(dict(action=action,csrf=self.csrf,name=name,place=place)),
+                headers={"Content-Type":"application/x-www-form-urlencoded"})
+        code=re.search('<code>([^<]+)</code>',save("invite","凱的手機","台北"))[1]
+        with patch("server.devices.time.time",return_value=1704067200):
+            res=json.loads(self.call(self.api,"/v1/pair","{}",dict(self.headers(code),**{"User-Agent":"Mozilla Android 15"})))
+        page=self.call(self.admin)
+        for value in ["凱的手機","台北","2024/01/01 08:00:00","Android"]:self.assertIn(value,page)
+        self.assertNotIn(res["token"],page)
+        self.assertNotIn("Mozilla Android 15",page)
+        renamed=save("rename-"+res["device"],"<手機>","新竹")
+        self.assertIn("&lt;手機&gt;",renamed)
+        self.assertIn("新竹",renamed)
+        self.assertIn("2024/01/01 08:00:00",renamed)
+        self.assertTrue(self.devices.valid(res["token"]))
+        self.form("rename-"+res["device"],"bad",403)
+        self.form("revoke-"+res["device"],self.csrf)
+        self.assertFalse(self.devices.paired())
+
+    def test_device_upgrade(self):
+        import sqlite3
+        from contextlib import closing
+        from server.devices import digest
+        path=self.home/"old.sqlite"
+        with closing(sqlite3.connect(path)) as db,db:
+            db.execute("CREATE TABLE devices(id TEXT PRIMARY KEY,fingerprint BLOB UNIQUE)")
+            db.execute("INSERT INTO devices VALUES(?,?)",("1"*32,digest("existing")))
+        dev=Devices(path)
+        self.assertTrue(dev.valid("existing","Mac"))
+        self.assertEqual(dev.paired(),[("1"*32,"","",None,"Mac")])
+        dev.describe("1"*32,"書房電腦","家裡")
+        self.assertEqual(Devices(path).paired(),[("1"*32,"書房電腦","家裡",None,"Mac")])
+
     def test_boundaries(self):
         self.call(self.admin,status=403)
         headers=self.headers("test")
