@@ -64,6 +64,24 @@ class Phone(test_remote.TunnelTest):
         self.assertEqual(result["groups"][g],[b])
         self.assertNotIn(a,Directory(self.home/"messages.sqlite",{}).snapshot()["rooms"])
 
+    def test_read_cursor_shared_and_monotonic(self):
+        from uuid import uuid4
+        self.pair_phone()
+        def post(k):
+            return self.request("messages",dict(room=k,id=str(uuid4()),body="test"))["seq"]
+        k="direct:a"
+        older=post(k)
+        newest=post(k)
+        other=post("group:room")
+        self.op("mark_read",room=k,seq=newest)
+        self.pair_phone()
+        self.op("mark_read",room=k,seq=older)
+        self.op("mark_read",400,room=k,seq=other)
+        self.op("mark_read",400,room=k,seq=True)
+        self.assertEqual(self.request("directory")["reads"],{k:newest})
+        self.assertEqual(Directory(self.home/"messages.sqlite",self.rooms).snapshot()["reads"],{k:newest})
+        self.assertGreater(post(k),self.request("directory")["reads"][k])
+
     def test_expired(self):
         self.pair_phone()
         with patch("server.directory.time.time",return_value=1):

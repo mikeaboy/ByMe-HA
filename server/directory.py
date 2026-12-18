@@ -16,6 +16,10 @@ class Directory:
         self.links = None
         with closing(sqlite3.connect(path)) as db, db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS read_positions(room TEXT PRIMARY KEY,seq INTEGER NOT NULL);
+                CREATE TRIGGER IF NOT EXISTS clear_read_position AFTER DELETE ON messages BEGIN
+                    DELETE FROM read_positions WHERE room=old.room AND seq=old.seq;
+                END;
                 CREATE TABLE IF NOT EXISTS resident_events(room TEXT,at REAL,phase TEXT,summary TEXT);
                 CREATE INDEX IF NOT EXISTS resident_event_room ON resident_events(room,at);
                 CREATE TABLE IF NOT EXISTS cards(room TEXT PRIMARY KEY, name TEXT, data TEXT);
@@ -33,6 +37,10 @@ class Directory:
                 for key,name in db.execute("SELECT room,name FROM "+table+" WHERE room NOT IN (SELECT room FROM removed_rooms)"):
                     rooms[key]=name
 
+    def read_positions(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return {room:seq for room,seq in db.execute("SELECT room,seq FROM read_positions") if room in self.rooms}
+
     def snapshot(self):
         with self.lock, closing(sqlite3.connect(self.path)) as db:
             rooms=self.rooms.copy()
@@ -48,7 +56,7 @@ class Directory:
             if self.links:
                 states,live=self.links.status_snapshot()
                 presence.update(states)
-            return dict(rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+            return dict(reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def change(self, body):
         if not isinstance(body,dict):
@@ -69,7 +77,15 @@ class Directory:
             now=int(time.time())
             db.execute("DELETE FROM invitations_mobile WHERE expires<=?",(now,))
             ticket=body.get("ticket")
-            if op=="group_limit":
+            if op=="mark_read":
+                room,seq=body.get("room"),body.get("seq")
+                if (not isinstance(room,str) or room not in self.rooms or type(seq) is not int or not 0<seq<2**63
+                        or not db.execute("SELECT 1 FROM messages WHERE room=? AND seq=?",(room,seq)).fetchone()):
+                    raise ValueError("找不到此聊天室的訊息。")
+                db.execute("""INSERT INTO read_positions VALUES(?,?) ON CONFLICT(room)
+                    DO UPDATE SET seq=max(seq,excluded.seq)""",(room,seq))
+                result={"ok":True}
+            elif op=="group_limit":
                 room=body.get("room")
                 cap=body.get("limit")
                 if not self.links or not isinstance(room,str) or room not in self.rooms or not room.startswith("group:"):

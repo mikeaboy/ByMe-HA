@@ -53,7 +53,7 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 self.send_header("ByMe-Room-Count", str(len(rooms)))
                 if directory:
                     self.send_header("ByMe-Directory",hashlib.sha256(
-                        json.dumps([rooms,directory.links.status_snapshot() if directory.links else {}],sort_keys=True).encode()).hexdigest()[:20])
+                        json.dumps([rooms,directory.read_positions(),directory.links.status_snapshot() if directory.links else {}],sort_keys=True).encode()).hexdigest()[:20])
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
