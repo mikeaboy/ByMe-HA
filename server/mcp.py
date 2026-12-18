@@ -655,7 +655,7 @@ class Handler(GateHTTP,BaseHTTPRequestHandler):
         if not hmac.compare_digest(self.path.encode(),self.server.route.encode()):
             return self.reply(404)
         def trace(label):
-            observer=Probe(self.server.path)
+            observer=Probe(self.server.path,archive=getattr(self.server,"archive",None))
             try: observer.log(label)
             finally: observer.db.close()
         if self.headers.get("Origin"):

@@ -31,7 +31,7 @@ function render(){
   $('title').textContent=room?rooms[room]:page;
   if(!session){rows.append(element('p','請從配對連結開啟 ByMe。'));return;}
   if(room){
-    for(const m of messages.filter(m=>m.room===room))rows.append(element('p',m.body));
+    for(const m of messages.filter(m=>m.room===room))rows.append(element('p',(m.id.startsWith('reply:')?rooms[room]:'我')+' · '+m.body));
     if(!rows.childElementCount)rows.append(element('p','還沒有訊息'));
     return;
   }

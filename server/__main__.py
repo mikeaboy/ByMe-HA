@@ -2,29 +2,29 @@
 import os
 import signal
 import threading
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from pathlib import Path
 
-from .bridge import Relay
+from .residents import DEMO, build, relay_loop
 from .ingress import panel
-from . import Devices, make_server, mcp
+from . import Devices, make_server
 
 
-def run(root, stop, ready=None, ingress=False):
+def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport=None):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     devices = Devices(root / "devices.sqlite")
-    route = "/mcp/test"
-    path = root / "session.sqlite"
+    root = root / "isolated-multi"
+    root.mkdir(mode=0o700, exist_ok=True)
+    rooms = {r.room: r.name for r in residents}
+    rooms.update({"direct:codex":"Codex", "group:room":"共用客廳"})
 
     def offline(*args):
         raise OSError("external delivery disabled")
 
     with ExitStack() as stack:
-        guard = stack.enter_context(closing(mcp.Guard("https://byme.invalid", route, root)))
-        stack.enter_context(closing(mcp.Probe(path, offline).db))
-        rpc = stack.enter_context(mcp.server(path, route, 0, offline, guard))
-        sync = stack.enter_context(make_server(root / "messages.sqlite", devices,
-                                              {"direct:codex":"Codex", "direct:nakul":"Nakul", "group:room":"共用客廳"}))
+        rpc = build(stack, root, residents, test_transport or offline)
+        store = root / "messages.sqlite"
+        sync = stack.enter_context(make_server(store, devices, rooms))
         listeners = [rpc, sync]
         if ingress:
             listeners.append(stack.enter_context(panel(rpc, sync)))
@@ -33,12 +33,14 @@ def run(root, stop, ready=None, ingress=False):
             worker.start()
             stack.callback(worker.join)
             stack.callback(listener.shutdown)
+        for key, binding in rpc.bindings.items():
+            worker = threading.Thread(target=relay_loop, args=(stop, store, key, binding))
+            worker.start()
+            stack.callback(worker.join)
+        stack.callback(stop.set)
         if ready:
             ready(rpc, sync, devices)
-        print("ByMe 測試服務已啟動，僅限容器內部連線。", flush=True)
-        relay = Relay(root / "messages.sqlite", path, "direct:nakul", offline)
-        while not stop.wait(1):
-            relay.tick()
+        stop.wait()
 
 
 if __name__ == "__main__":
