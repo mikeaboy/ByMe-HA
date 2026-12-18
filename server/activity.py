@@ -92,8 +92,19 @@ def live(links,states):
             else:
                 label="等待訂閱" if authorized else "等待授權"
             result[key]=dict(label=label,at=None)
+    detail={}
+    for room,key,status in read(links.store,"SELECT room,member,status FROM turn_results"):
+        if key in links.directory.rooms:
+            detail.setdefault(room,[]).append(links.directory.rooms[key]+" "+status)
+    for room,key in read(links.store,"SELECT room,member FROM group_turns t WHERE deadline IS NULL AND seq=(SELECT seq FROM group_turns s WHERE s.room=t.room ORDER BY n LIMIT 1) ORDER BY n"):
+        if key in links.directory.rooms:
+            label=links.directory.rooms[key]+" 排隊中"
+            if label not in detail.setdefault(room,[]):detail[room].append(label)
     for room,key,event,deadline in read(links.store,
             "SELECT room,member,event,deadline FROM group_turns WHERE deadline IS NOT NULL"):
         if key in links.links and states.get(key)=="online" and deadline>now:
             result[room]=dict(current(links.links[key],now,event),member=key)
+    for room,items in detail.items():
+        item=result.setdefault(room,dict(label="",at=None))
+        item["detail"]="、".join(items)
     return result

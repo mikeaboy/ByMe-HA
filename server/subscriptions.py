@@ -97,6 +97,7 @@ class Subscriptions:
             link.guard.revoke()
             with closing(sqlite3.connect(self.store)) as db, db:
                 activity.archive(db,room,link)
+                db.execute("DELETE FROM turn_results WHERE member=?",(room,))
                 db.execute("DELETE FROM group_turns WHERE member=?",(room,))
                 db.execute("DELETE FROM private_links WHERE room=?",(room,))
             self.links.pop(room)

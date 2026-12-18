@@ -113,3 +113,10 @@ aside{position:fixed;bottom:calc(env(safe-area-inset-bottom) + 85px);left:50%;tr
 .chat .subscription-help{display:block;margin:8px auto;padding:6px 10px;background:transparent;color:var(--teal);font-size:13px;text-decoration:underline;text-underline-offset:3px}
 
 .live-status:not([hidden]){display:block;margin:5px 0;color:var(--teal);font-size:13px;font-weight:600}
+.composer textarea{min-width:0;flex:1}
+.composer .attach,.attachment-preview button,.download{color:#126959;background:#e2f2eb;border-radius:18px;padding:9px 12px;flex:none}
+.attachment-preview:not(:empty){display:flex;gap:10px;align-items:center;padding:6px 0}
+.attachment-preview img{width:48px;height:48px;border-radius:9px;object-fit:cover}
+.chat-photo{display:block;width:min(56vw,300px);max-width:100%;max-height:245px;object-fit:contain;border-radius:12px;margin-top:6px;cursor:zoom-in}
+.chat-photo.large{width:100%;max-height:none;cursor:zoom-out}
+.download{max-width:100%;overflow-wrap:anywhere;margin-top:6px;font-size:14px;height:auto}

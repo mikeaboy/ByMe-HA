@@ -9,7 +9,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from uuid import UUID
-from .chat_content import text_only
+from .chat_content import validate, split, decode, named
 from .devices import Devices
 from . import mcp
 
@@ -84,7 +84,7 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 data = (Path(__file__).parent / "web" / name).read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", mime + "; charset=utf-8")
-                self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+                self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
                 self.send_header("Cache-Control","no-store")
                 self.send_header("X-Content-Type-Options","nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
@@ -167,7 +167,7 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                     db.commit()
                     return self.respond(200, result, prior)
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 65536:
+                if not 0 < size <= 640000:
                     return self.respond(413, {})
                 msg = json.loads(self.rfile.read(size).decode())
                 if not isinstance(msg, dict) or set(msg) != {"id", "room", "body"}:
@@ -175,7 +175,17 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 mid, room, body = msg["id"], msg["room"], msg["body"]
                 if not all(isinstance(v, str) for v in msg.values()) or not body.strip():
                     return self.respond(400, {})
-                text_only(body)
+                validate(body)
+                data=split(body)[1]
+                if data and not named(data):
+                    import io
+                    from PIL import Image
+                    try:
+                        with Image.open(io.BytesIO(decode(data)),formats=("JPEG",)) as photo:
+                            if max(photo.size)>1600:raise ValueError()
+                            photo.load()
+                    except (OSError,SyntaxError,Image.DecompressionBombError) as exc:
+                        raise ValueError("invalid image") from exc
                 if room not in rooms or str(UUID(mid)) != mid:
                     return self.respond(400, {})
                 group=(room.startswith("group:") and directory and directory.links

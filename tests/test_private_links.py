@@ -75,19 +75,24 @@ class PrivateLinks(unittest.TestCase):
                     self.assertTrue(any(x["summary"]=="測試摘要" for x in history(room)))
                     self.assertEqual(history(other),[])
                     send("hidden",other)
-                    send("hello")
+                    from server import chat_content as media
+                    from PIL import Image
+                    picture=media.image_data(Image.new("RGB",(40,40),"red"))
+                    send(media.pack("hello",picture))
                     mid=p.events[key].get(timeout=4)
-                    self.assertIn("hello",str(p.tool(key,"read_message",id=mid)))
+                    blocks=p.tool(key,"read_message",id=mid)["content"]
+                    self.assertEqual(blocks[1]["data"],picture)
+                    self.assertEqual(blocks[0]["text"],"hello")
                     self.assertEqual(api("directory")["live"][room]["label"],"已讀取")
                     from server.activity import current
                     self.assertEqual(current(link,time.time()+100)["label"],"暫無新進度")
-                    p.tool(key,"send_message",reply_to=mid,text="reply")
+                    p.tool(key,"send_image",reply_to=mid,caption="reply",data=picture)
                     self.assertEqual(api("directory")["live"][room]["label"],"已回覆")
                     for _ in range(40):
                         rows=api("messages?after=0")
-                        if rows[-1]["body"]=="reply":break
+                        if rows[-1]["body"].startswith("reply"):break
                         time.sleep(.05)
-                    self.assertEqual((rows[-1]["room"],rows[-1]["body"]),(room,"reply"))
+                    self.assertEqual((rows[-1]["room"],media.split(rows[-1]["body"])[0]),(room,"reply"))
                     self.assertTrue(p.events[key].empty())
                     # Two AI accounts, a third excluded member, and a retry of the same post.
                     import queue
@@ -108,7 +113,7 @@ class PrivateLinks(unittest.TestCase):
                     p.tool(key2,"read_message",id=isolated)
                     p.tool(key2,"send_message",reply_to=isolated,text="BC only")
                     p.http("/v1/messages",json.dumps(dict(room=group,body="legacy",id=str(uuid4()))),{"Authorization":"Bearer "+token,"Content-Type":"application/json"})
-                    post=dict(room=group,body="group question",id=str(uuid4()))
+                    post=dict(room=group,body=media.pack("group question",media.file_data("a.txt",b"abc"*30000)),id=str(uuid4()))
                     for _ in range(2):api("messages",post)
                     time.sleep(.7)
                     order=[k for k in (key,key2) if not p.events[k].empty()]
@@ -121,20 +126,23 @@ class PrivateLinks(unittest.TestCase):
                     self.assertEqual(live["member"],"direct:"+first)
                     self.assertEqual(live["label"],"已讀取")
                     self.assertIn("group question",text)
+                    self.assertIn("abc"*30000,text)
+                    self.assertIn("排隊中",live["detail"])
                     for secret in ("other group","hidden","hello","legacy"):
                         self.assertNotIn(secret,text)
                     send("new input",group)
                     self.assertTrue(p.events[last].empty())
-                    p.tool(first,"send_message",reply_to=event,text="first answer")
+                    p.tool(first,"send_file",reply_to=event,caption="first answer",filename="notes.txt",encoding="utf8",data="file reply")
                     event2=p.events[last].get(timeout=4)
                     text=str(p.tool(last,"read_message",id=event2))
                     self.assertIn("first answer",text)
+                    self.assertIn("file reply",text)
                     self.assertIn("new input",text)
                     p.tool(last,"send_message",reply_to=event2,text="next answer")
                     time.sleep(.8)
                     rows=api("messages?after=0")
                     self.assertEqual([x["room"] for x in rows if "answer" in x["body"]],[group,group])
-                    self.assertFalse(any(x["body"]=="first answer" for x in rows))
+                    self.assertTrue(any("!notes.txt|" in x["body"] and x["room"]==group for x in rows))
                     for _ in range(2):
                         for attempt in range(100):
                             jobs=[k for k in (key,key2) if not p.events[k].empty()]
@@ -147,6 +155,28 @@ class PrivateLinks(unittest.TestCase):
                         p.tool(k,"send_message",reply_to=job,text="ok")
                     time.sleep(.6)
                     self.assertTrue(p.events[key].empty() and p.events[key2].empty())
+                    # Simulate the first resident missing the deadline without sleeping 90 s.
+                    import sqlite3
+                    from contextlib import closing
+                    send("timeout round",group)
+                    for attempt in range(80):
+                        jobs=[k for k in (key,key2) if not p.events[k].empty()]
+                        if jobs:break
+                        time.sleep(.05)
+                    self.assertEqual(len(jobs),1)
+                    missed=jobs[0]
+                    skipped=p.events[missed].get(timeout=2)
+                    with closing(sqlite3.connect(links.store)) as db,db:
+                        db.execute("UPDATE group_turns SET deadline=1 WHERE event=?",(skipped,))
+                    next_key=key if missed==key2 else key2
+                    turn=p.events[next_key].get(timeout=4)
+                    self.assertIn("逾時",api("directory")["live"][group]["detail"])
+                    content=p.tool(next_key,"read_message",id=turn)["content"]
+                    self.assertEqual(len(content),1)
+                    self.assertIn("timeout round",content[0]["text"])
+                    p.tool(next_key,"send_message",reply_to=turn,text="take over")
+                    time.sleep(.8)
+                    self.assertIn("take over",api("messages?after=0")[-1]["body"])
                     links.close()
                     links=Subscriptions(directory,host,p.receive)
                     server.bindings[key]=links.links[room]
