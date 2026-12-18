@@ -7,15 +7,27 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from .residents import DEMO, build, relay_loop
+from .importer import install
 from .ingress import panel
 from . import Devices, make_server
 
 
-def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport=None):
+def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport=None,
+        imported_bundle=None):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if imported_bundle is not None:
+        if test_transport is None:
+            raise ValueError("imported residents require an explicit isolated transport")
+        residents, _ = install(imported_bundle, root / "imported")
+        root = root / "imported"
+        binding_root = root / "residents"
+        store = root / "messages.sqlite"
+    else:
+        root = root / "isolated-multi"
+        root.mkdir(mode=0o700, exist_ok=True)
+        binding_root = root
+        store = root / "messages.sqlite"
     devices = Devices(root / "devices.sqlite")
-    root = root / "isolated-multi"
-    root.mkdir(mode=0o700, exist_ok=True)
     rooms = {r.room: r.name for r in residents}
     rooms.update({"direct:codex":"Codex", "group:room":"共用客廳"})
 
@@ -23,8 +35,7 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
         raise OSError("external delivery disabled")
 
     with ExitStack() as stack:
-        rpc = build(stack, root, residents, test_transport or offline)
-        store = root / "messages.sqlite"
+        rpc = build(stack, binding_root, residents, test_transport or offline)
         sync = stack.enter_context(make_server(store, devices, rooms))
         listeners = [rpc, sync]
         if ingress:

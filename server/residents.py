@@ -1,4 +1,5 @@
 """One loopback listener with immutable per-resident MCP bindings."""
+import json
 import re
 import sqlite3
 import time
@@ -7,6 +8,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlsplit
 
 from . import mcp
 from .bridge import Relay
@@ -17,12 +19,24 @@ class Resident:
     key: str
     name: str
     route: str
+    base: str = "https://byme.invalid"
 
     def __post_init__(self):
         if not re.fullmatch(r"nakul|[a-f0-9]{24}", self.key):
             raise ValueError("住戶識別格式錯誤")
         if not re.fullmatch(r"/mcp/[A-Za-z0-9_-]{43}", self.route):
             raise ValueError("MCP 路徑格式錯誤")
+        parsed = urlsplit(self.base)
+        hostname = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.port not in (None, 443)
+                or parsed.path not in ("", "/") or parsed.query or parsed.fragment
+                or len(parsed.hostname) > 253
+                or not re.fullmatch(rf"{hostname}(?:\.{hostname})*", parsed.hostname)):
+            raise ValueError("住戶端點格式錯誤")
+        if (not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 64
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in self.name)):
+            raise ValueError("住戶名稱格式錯誤")
 
     @property
     def room(self):
@@ -31,6 +45,24 @@ class Resident:
 
 DEMO = (Resident("nakul", "Nakul", "/mcp/" + "a"*43),
         Resident("b"*24, "Dot 測試戶", "/mcp/" + "b"*43))
+
+
+def from_bundle(files):
+    """Resolve immutable route metadata from a fully verified migration bundle."""
+    from .vault import verify
+
+    verify(files)
+    keys = sorted(name.split("/")[0] for name in files if name.endswith("/endpoint.json"))
+    residents = []
+    for key in keys:
+        prefix = key + "/"
+        endpoint = json.loads(files[prefix + "endpoint.json"])
+        profile = json.loads(files.get(prefix + "profile.json", b"{}"))
+        name = mcp.safe_text(profile.get("name", "Nakul" if key == "nakul" else key), 64)
+        residents.append(Resident(key, name, endpoint["route"], "https://" + endpoint["host"]))
+    if not residents or len({r.route for r in residents}) != len(residents):
+        raise ValueError("住戶路由重複或清單為空")
+    return tuple(residents)
 
 
 @dataclass(frozen=True)
@@ -69,7 +101,7 @@ def build(stack, root, residents, transport):
         folder = root / resident.key
         folder.mkdir(mode=0o700, exist_ok=True)
         prefix = "" if resident.key == "nakul" else "/residents/" + resident.key
-        guard = stack.enter_context(closing(mcp.Guard("https://byme.invalid", resident.route, folder, prefix)))
+        guard = stack.enter_context(closing(mcp.Guard(resident.base, resident.route, folder, prefix)))
         path = folder / "session.sqlite"
         archive = folder / "history.sqlite"
         probe = mcp.Probe(path, transport, archive)
