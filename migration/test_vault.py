@@ -42,6 +42,12 @@ class VaultTests(unittest.TestCase):
         self.assertEqual(Vault(self.v.root,self.path,self.v.approved).restore()["grants"],0)
         self.assertEqual((self.v.root/"recipient.pem").stat().st_mode & 0o777,0o600)
 
+    def test_open_approved_bundle_in_memory(self):
+        self.stage()
+        self.assertEqual(self.v.load_approved(),self.files)
+        self.assertEqual({p.suffix for p in self.v.root.iterdir() if p.is_file()},
+                         {".pem", ".sealed"})
+
     def test_wrong_key_and_tamper(self):
         path = self.stage()
         other = Vault(self.path/"other",self.path,self.v.approved)

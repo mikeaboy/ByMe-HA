@@ -14,10 +14,20 @@ from . import Devices, make_server
 
 def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport=None,
         imported_bundle=None):
+    vault = None
+    if ingress:
+        from .vault import Vault
+        options = json.loads(Path("/data/options.json").read_bytes())
+        vault = Vault(Path("/data/resident-vault"), Path("/config/incoming"),
+                      options.get("import_sha256"))
+        if options.get("isolated_import_preview"):
+            if imported_bundle is not None:
+                raise ValueError("ambiguous migration source")
+            imported_bundle = vault.load_approved()
+            if imported_bundle is None:
+                raise ValueError("no approved resident bundle")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if imported_bundle is not None:
-        if test_transport is None:
-            raise ValueError("imported residents require an explicit isolated transport")
         residents, _ = install(imported_bundle, root / "imported")
         root = root / "imported"
         binding_root = root / "residents"
@@ -39,11 +49,8 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
         sync = stack.enter_context(make_server(store, devices, rooms))
         listeners = [rpc, sync]
         if ingress:
-            from .vault import Vault
-            options = json.loads(Path("/data/options.json").read_bytes())
-            vault = Vault(Path("/data/resident-vault"), Path("/config/incoming"),
-                          options.get("import_sha256"))
-            listeners.append(stack.enter_context(panel(rpc, sync, vault=vault)))
+            listeners.append(stack.enter_context(panel(rpc, sync, vault=vault,
+                                                       imported=imported_bundle is not None)))
         for listener in listeners:
             worker = threading.Thread(target=listener.serve_forever, args=(0.05,))
             worker.start()

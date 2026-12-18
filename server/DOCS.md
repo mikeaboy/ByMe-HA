@@ -13,3 +13,7 @@
 ## 加密副本驗證
 
 首次啟動會在 App 的 `/data/resident-vault/recipient.pem` 建立本機 RSA 接收金鑰。Ingress 頁只提供公鑰下載。Mac 使用公鑰加密副本後，把預期 SHA-256 填入 HA 的 `import_sha256` 選項，並將密文放入設定資料夾的 `incoming/<sha256>.sealed`。App 只做完整性與資料格式檢查，不會啟用正式 MCP 路由或接收舊訊息。HA 的 `/data` 由 Supervisor 管理且不經公開 Ingress。
+
+## 隔離住戶路由預覽
+
+`isolated_import_preview` 預設關閉。開啟後，App 會從已核准副本建立兩戶各自的 OAuth/MCP 路由和歷史資料。此模式只綁定 App 內部 loopback，外送傳輸會停用，不會改 Cloudflare Tunnel。每戶授權檔與歷史資料會複製到 App `/data` 私有目錄，目錄權限為 `0700`、檔案權限為 `0600`。停用選項不會刪除已匯入資料；重新匯入必須使用新的空白資料目錄，避免覆寫執行中資料。

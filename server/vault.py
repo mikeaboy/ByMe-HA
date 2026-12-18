@@ -144,3 +144,17 @@ class Vault:
                 if dest.read_bytes()!=data:
                     raise ValueError("storage error")
             return counts
+
+    def load_approved(self):
+        """Return the approved, validated files for the isolated runtime."""
+        if self.restore() is None:
+            return None
+        path = self.root / (self.approved + ".sealed")
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > LIMIT:
+            raise ValueError("invalid stored input")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != self.approved:
+            raise ValueError("digest")
+        files = unpack(data, self.private)
+        verify(files)
+        return files
