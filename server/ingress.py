@@ -35,10 +35,10 @@ def panel(rpc, sync, address=("0.0.0.0", 8099)):
 <style>body{{font:17px system-ui;margin:3em auto;padding:0 1em;max-width:34em;
 background:#f3f6f5;color:#143f41}}article{{background:white;padding:1.5em;border-radius:18px}}
 p{{line-height:1.65}}a{{color:#156461}}small{{color:#7e5028}}</style>
-<article><small>HA 商店安裝 · 0.8.0-dev.4</small><h1>ByMe Server</h1>
+<article><small>HA 商店安裝 · 0.8.0-dev.5</small><h1>ByMe Server</h1>
 <p>訊息服務　{chat}</p><p>MCP 授權端點　{auth}</p>
-<hr><p>目前為隔離測試模式，尚未連接正式住戶、AI 或智慧家庭設備。</p>
-<a href="./">重新檢查</a></article></html>""".encode()
+<p>版本更新　由 HA 應用程式商店管理</p><hr><p>目前為隔離測試模式，尚未連接正式住戶、AI 或智慧家庭設備。</p>
+<a href="./">重新檢查服務狀態</a></article></html>""".encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
