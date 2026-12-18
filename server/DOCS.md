@@ -12,7 +12,7 @@
 
 ## 加密副本驗證
 
-首次啟動會在 App 的 `/data/resident-vault/recipient.pem` 建立本機 RSA 接收金鑰。Ingress 頁只提供公鑰下載。Mac 使用公鑰加密副本後，把預期 SHA-256 填入 HA 的 `import_sha256` 選項，並將密文放入設定資料夾的 `incoming/<sha256>.sealed`。App 只做完整性與資料格式檢查，不會啟用正式 MCP 路由或接收舊訊息。HA 的 `/data` 由 Supervisor 管理且不經公開 Ingress。
+首次啟動會在 App 的 `/data/resident-vault/recipient.pem` 建立本機 RSA 接收金鑰。Ingress 頁只提供公鑰下載。Mac 使用公鑰加密副本後，把預期 SHA-256 填入 HA 的 `import_sha256` 選項，並將密文放入設定資料夾的 `incoming/<sha256>.sealed`。預設只做完整性與資料格式檢查，不啟用正式 MCP 路由或接收舊訊息。HA 的 `/data` 由 Supervisor 管理且不經公開 Ingress。
 
 ## 隔離住戶路由預覽
 
