@@ -118,7 +118,20 @@ function pairPage(message=''){
  main.replaceChildren(div('hero',img(),el('h1','','歡迎回到 ByMe'),el('p','','在 HA 開啟 ByMe Server，按「產生一次性配對碼」，讓手機和電腦共用聊天室。'),form,el('small','','此瀏覽器會保留登入，請只在私人裝置配對。請勿輸入 HA 密碼或 Tunnel Token。')));
  if(pairing&&!message&&!generation){code.value=pairing;pairing='';form.requestSubmit()}
 }
+function activityLine(k,short=false){
+ const a=directory.live?.[k];
+ if(!a||!healthy)return '';
+ const who=a.member?name(a.member):'';
+ const when=!short&&a.at?at(a.at).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):'';
+ return [who,a.label,when].filter(Boolean).join(' · ');
+}
 function signal(){
+ const live=head.querySelector('.live-status');
+ if(live){
+  const text=activityLine(room);
+  if(live.textContent!==text)live.textContent=text;
+  live.hidden=!text;
+ }
  const s=$('.signal');if(!s)return;
  s.textContent=healthy?'HA 已同步':'正在重連';s.classList.toggle('ok',healthy);
 }
@@ -220,8 +233,9 @@ function item(k,last){
  const meta=isGroup(k)?(directory.groups[k]?.length||0)+' 位成員':residentState(k);
  const stamp=last?.at?(date(last.at)===today()?clock(last.at):date(last.at)):'';
  const count=unread(k);
+ const busy=['處理中','已讀取','等待讀取','派送中'].includes(directory.live?.[k]?.label);
  b.append(avatar(k),div('grow',div('flex',el('strong','truncate',name(k)),presence(k),el('time','',stamp)),
-   div('flex',el('small','grow truncate',last?.body||(directory.cards[k]?directory.cards[k].greeting||'尚無訊息':meta)),count?el('span','badge',String(count)):'')));
+   div('flex',el('small','grow truncate',(busy&&activityLine(k,true))||last?.body||(directory.cards[k]?directory.cards[k].greeting||'尚無訊息':meta)),count?el('span','badge',String(count)):'')));
  return b;
 }
 function empty(text,desc){return div('empty',icon('chat'),el('strong','',text),el('p','',desc))}
@@ -349,6 +363,7 @@ function openRoom(k){
  const title=button(name(k),details,'grow');
  title.replaceChildren(div('flex',el('strong','truncate',name(k)),presence(k)),el('small','signal'));
  head.replaceChildren(div('flex',button('返回',back,'circle','back'),avatar(k,true),title,button('查看資料',details,'circle','info')));
+ head.append(el('small','live-status'));
  signal();main.replaceChildren(el('section'));
  if(isGroup(k))head.append(el('small','group-note',groupNote(k)));
  if(!isGroup(k)){

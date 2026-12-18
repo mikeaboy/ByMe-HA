@@ -66,6 +66,10 @@ class PrivateLinks(unittest.TestCase):
                     self.assertIn("result",p.call(key,"events/subscribe",sub))
                     self.assertEqual(api("directory")["presence"][room],"online")
                     p.tool(key,"record_activity",run_id="r1",phase="started",summary="測試摘要")
+                    status=api("directory")["live"]
+                    self.assertEqual(status[room]["label"],"處理中")
+                    self.assertNotIn("測試摘要",str(status))
+                    self.assertEqual(status[other]["label"],"等待授權")
                     def history(k):
                         return api("directory",dict(op="activity",room=k))["events"]
                     self.assertTrue(any(x["summary"]=="測試摘要" for x in history(room)))
@@ -74,7 +78,11 @@ class PrivateLinks(unittest.TestCase):
                     send("hello")
                     mid=p.events[key].get(timeout=4)
                     self.assertIn("hello",str(p.tool(key,"read_message",id=mid)))
+                    self.assertEqual(api("directory")["live"][room]["label"],"已讀取")
+                    from server.activity import current
+                    self.assertEqual(current(link,time.time()+100)["label"],"暫無新進度")
                     p.tool(key,"send_message",reply_to=mid,text="reply")
+                    self.assertEqual(api("directory")["live"][room]["label"],"已回覆")
                     for _ in range(40):
                         rows=api("messages?after=0")
                         if rows[-1]["body"]=="reply":break
@@ -109,6 +117,9 @@ class PrivateLinks(unittest.TestCase):
                     last=key if first==key2 else key2
                     event=p.events[first].get(timeout=2)
                     text=str(p.tool(first,"read_message",id=event))
+                    live=api("directory")["live"][group]
+                    self.assertEqual(live["member"],"direct:"+first)
+                    self.assertEqual(live["label"],"已讀取")
                     self.assertIn("group question",text)
                     for secret in ("other group","hidden","hello","legacy"):
                         self.assertNotIn(secret,text)

@@ -125,6 +125,11 @@ class Subscriptions:
             row=db.execute("SELECT floor FROM private_links WHERE room=?",(room,)).fetchone()
             return row[0] if row else None
 
+    def status_snapshot(self):
+        with self.directory.lock:
+            states=self._presence()
+            return states,activity.live(self,states)
+
     def presence(self):
         with self.directory.lock:
             return self._presence()

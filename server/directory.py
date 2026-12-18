@@ -44,8 +44,11 @@ class Directory:
             pending=[dict(ticket=t,expires=e) for t,e in db.execute(
                 "SELECT ticket,expires FROM invitations_mobile WHERE expires>? ORDER BY expires DESC",(time.time(),))]
             presence={room:"inviting" for room in cards}
-            if self.links:presence.update(self.links.presence())
-            return dict(rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence)
+            live={}
+            if self.links:
+                states,live=self.links.status_snapshot()
+                presence.update(states)
+            return dict(rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def change(self, body):
         if not isinstance(body,dict):

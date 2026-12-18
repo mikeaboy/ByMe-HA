@@ -51,3 +51,49 @@ def history(directory,room):
             items.extend((at,PHASES[p],s) for at,p,s in read(path,
                 "SELECT at,phase,summary FROM work_journal ORDER BY at DESC LIMIT 600") if p in PHASES)
     return {"events":[dict(at=at,phase=p,summary=s) for at,p,s in sorted(items,reverse=True)[:1200]]}
+
+
+def current(link, now, event=None):
+    """Return a label and timestamp only. A webhook receipt is not a model read."""
+    labels={"created_chat":"派送中","created_group":"派送中","read":"已讀取","replied":"已回覆",
+            "notice":"已發通知","group_timeout":"群聊回覆逾時","group_failed":"群聊派送失敗"}
+    query="SELECT at,op FROM trace WHERE (op IN ("+",".join("?"*len(labels))+") OR op LIKE 'webhook_%')"
+    args=tuple(labels)
+    if event:
+        query+=" AND ref=?"
+        args+=(event,)
+    rows=read(link.path,query+" ORDER BY rowid DESC LIMIT 1",args)
+    stamp=0
+    label="等待讀取" if event else "待命中"
+    if rows:
+        raw,op=rows[0]
+        stamp=datetime.fromisoformat(raw.replace("Z","+00:00")).timestamp()
+        label=labels.get(op,"等待讀取" if op.startswith("webhook_2") else "派送未確認")
+    if not event:
+        jobs=read(link.archive,"SELECT at,phase FROM work_journal ORDER BY rowid DESC LIMIT 1")
+        if jobs and jobs[0][0]>stamp:
+            stamp,phase=jobs[0]
+            label="已完成" if phase=="finished" else "處理中"
+    if stamp and now-stamp>=90 and label in ("等待讀取","處理中","派送中","已讀取"):
+        label="暫無新進度"
+    return dict(label=label,at=stamp or None)
+
+
+def live(links,states):
+    now=time.time()
+    result={}
+    for key,link in links.links.items():
+        if states.get(key)=="online":
+            result[key]=current(link,now)
+        elif key in links.directory.rooms:
+            authorized=link.guard.grant.get("end",0)>now
+            if states.get(key)=="offline":
+                label="訂閱失效" if authorized else "授權失效"
+            else:
+                label="等待訂閱" if authorized else "等待授權"
+            result[key]=dict(label=label,at=None)
+    for room,key,event,deadline in read(links.store,
+            "SELECT room,member,event,deadline FROM group_turns WHERE deadline IS NOT NULL"):
+        if key in links.links and states.get(key)=="online" and deadline>now:
+            result[room]=dict(current(links.links[key],now,event),member=key)
+    return result

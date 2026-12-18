@@ -111,3 +111,5 @@ aside{position:fixed;bottom:calc(env(safe-area-inset-bottom) + 85px);left:50%;tr
 .item time{margin-left:auto;flex:none}
 .chat .signal:before{display:none}
 .chat .subscription-help{display:block;margin:8px auto;padding:6px 10px;background:transparent;color:var(--teal);font-size:13px;text-decoration:underline;text-underline-offset:3px}
+
+.live-status:not([hidden]){display:block;margin:5px 0;color:var(--teal);font-size:13px;font-weight:600}
