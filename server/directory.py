@@ -39,7 +39,9 @@ class Directory:
                 groups["group:room"]=[k for k in rooms if k.startswith("direct:")]
             pending=[dict(ticket=t,expires=e) for t,e in db.execute(
                 "SELECT ticket,expires FROM invitations_mobile WHERE expires>? ORDER BY expires DESC",(time.time(),))]
-            return dict(rooms=rooms, cards=cards, groups=groups, pending=pending)
+            # Admission creates a card only. No subscription provider is connected yet.
+            presence={room:"inviting" for room in cards}
+            return dict(rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence)
 
     def change(self, body):
         if not isinstance(body,dict):

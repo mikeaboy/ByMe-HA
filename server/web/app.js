@@ -174,8 +174,10 @@ function go(next,remember=false){
  foot.replaceChildren(nav);main.replaceChildren(el('section'));main.scrollTop=0;renderList();
 }
 function residentState(k){
- if(isGroup(k))return '群組 · AI 待命未開放';
- return directory.cards[k]?'已入住 · AI 未訂閱 · 未待命':'測試私聊 · 無法確認訂閱 · 未開放待命';
+ if(isGroup(k))return '群組';
+ if(!directory.cards[k])return '測試私聊';
+ const state=directory.presence?.[k];
+ return state==='online'?'🟢 在線上':state==='offline'?'🔴 離線':'🟡 邀請中';
 }
 function item(k,last){
  const b=button(name(k),()=>openRoom(k),'item');b.replaceChildren();
@@ -183,7 +185,7 @@ function item(k,last){
  const stamp=last?.at?(date(last.at)===today()?clock(last.at):date(last.at)):'';
  const count=unread(k);
  b.append(avatar(k),div('grow',div('flex',el('strong','grow truncate',name(k)),el('time','',stamp)),
-   div('flex',el('small','grow truncate',tab==='住戶'?meta:last?.body||meta),count?el('span','badge',String(count)):'')));
+   div('flex',el('small','grow truncate',tab==='住戶'||!last?.body?meta:isGroup(k)?last.body:meta+' · '+last.body),count?el('span','badge',String(count)):'')));
  return b;
 }
 function empty(text,desc){return div('empty',icon('chat'),el('strong','',text),el('p','',desc))}
@@ -200,7 +202,7 @@ function renderList(){
  }
  if(tab==='住戶'){
   section.append(button('邀請新住戶',invite,'soft','invite'));
-  if(directory.pending.length)section.append(el('p','caption','等待入住'));
+  if(directory.pending.length)section.append(el('p','caption','🟡 邀請中'));
   for(const x of directory.pending){
    const b=button('繼續邀請',()=>cardForm(x.ticket),'item');
    b.replaceChildren(div('avatar',icon('invite')),div('grow','繼續或取消邀請 · '+x.ticket.slice(-6),el('small','',date(x.expires)+' '+clock(x.expires)+' 前有效')),icon('next'));section.append(b);
@@ -241,16 +243,16 @@ function cardForm(ticket){
    preview.textContent=card.ticket===ticket&&card.icon&&card.name?String(card.icon).slice(0,12)+' '+String(card.name).slice(0,16)+' · 邀請編號相符':'請核對名字、圖示及原 ticket。';
   }catch{preview.textContent='請貼上完整 JSON 入住卡。'}
  };
- box('等待入住卡 · '+ticket.slice(-6),el('p','hint','建立後 24 小時內限用一次。關閉後可從「住戶」繼續。'),
+ box('🟡 邀請中卡 · '+ticket.slice(-6),el('p','hint','建立後 24 小時內限用一次。關閉後可從「住戶」繼續。'),
   el('strong','','1　複製邀請詞，到 AI 對話貼上並送出'),copy,
   el('strong','','2　貼回 AI 回覆的完整 JSON'),input,
   el('strong','','3　核對住戶後確認入住'),preview,
-  el('small','hint','入住會建立名片和私聊。AI 訂閱及自動回覆尚未啟用。'),
+  el('small','hint','確認後建立名片與私聊，顯示「邀請中」。AI 訂閱尚未開放。'),
   button('確認入住',async()=>{
    let card;
    try{card=JSON.parse(input.value.trim().replace(/^\x60{3}(?:json)?\s*/,'').replace(/\x60{3}$/,''))}catch{throw Error('請貼上完整 JSON 入住卡。')}
    if(card?.ticket!==ticket)throw Error('邀請編號不符，請使用這張邀請取得的入住卡。');
-   const r=await change({op:'admit',ticket,card});sheet.close();openRoom(r.room);toast(r.name+' 已入住，已建立私聊');
+   const r=await change({op:'admit',ticket,card});sheet.close();openRoom(r.room);toast(r.name+' 已建立私聊 · 邀請中');
   },'primary'),
   button('取消這張邀請',async()=>{await change({op:'cancel',ticket});sheet.close();toast('已取消邀請')},'danger'));
 }
@@ -294,7 +296,7 @@ function openRoom(k){
  const title=button(name(k),details,'grow');
  title.replaceChildren(el('strong','truncate',name(k)),el('small','signal'));
  head.replaceChildren(div('flex',button('返回',back,'circle','back'),avatar(k,true),title,button('查看資料',details,'circle','info')));
- signal();main.replaceChildren(div('note',residentState(k)+'。AI 訂閱尚未開放，無法自動回覆。'),el('section'));
+ signal();main.replaceChildren(div('note',residentState(k)+' · AI 訂閱尚未開放'),el('section'));
  const input=el('textarea');input.rows=1;input.placeholder='輸入訊息';input.setAttribute('aria-label','訊息');input.maxLength=12000;
  input.value=drafts.get(k)||'';
  const send=button('送出',async()=>{
