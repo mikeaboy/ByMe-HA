@@ -110,7 +110,7 @@ def verify(files):
 class Vault:
     def __init__(self, root, inbox, approved):
         self.root, self.inbox, self.approved = root, inbox, approved
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         key = root/"recipient.pem"
         if not key.exists():
@@ -125,36 +125,42 @@ class Vault:
         self.public = self.private.public_key().public_bytes(serialization.Encoding.DER,
                                                             serialization.PublicFormat.SubjectPublicKeyInfo)
 
+    def save_clean(self, data):
+        from .cleanup import replace
+        pointer = self.root/(self.approved+".clean")
+        old = pointer.read_text() if pointer.exists() else self.approved
+        digest = hashlib.sha256(data).hexdigest()
+        replace(self.root/(digest+".sealed"),data)
+        replace(pointer,digest.encode())
+        if old!=digest:
+            (self.root/(old+".sealed")).unlink(missing_ok=True)
+
     def restore(self):
+        files = self.load_approved()
+        return verify(files) if files is not None else None
+
+    def load_approved(self):
         if not self.approved:
             return None
         if not re.fullmatch("[a-f0-9]{64}",self.approved):
             raise ValueError("unapproved")
         with self.lock:
-            dest = self.root/(self.approved+".sealed")
-            src = dest if dest.exists() else self.inbox/dest.name
+            pointer = self.root/(self.approved+".clean")
+            if pointer.is_symlink():
+                raise ValueError("invalid marker")
+            clean = pointer.exists()
+            digest = pointer.read_text() if clean else self.approved
+            if not re.fullmatch("[a-f0-9]{64}",digest):
+                raise ValueError("invalid digest")
+            dest = self.root/(digest+".sealed")
+            src = dest if clean or dest.exists() else self.inbox/dest.name
             if src.is_symlink() or not src.is_file() or src.stat().st_size>LIMIT:
                 raise ValueError("invalid input")
             data = src.read_bytes()
-            if hashlib.sha256(data).hexdigest()!=self.approved:
+            if hashlib.sha256(data).hexdigest()!=digest:
                 raise ValueError("digest")
-            counts = verify(unpack(data,self.private))
+            files = unpack(data,self.private)
+            verify(files)
             if src!=dest:
                 write_new(dest,data)
-                if dest.read_bytes()!=data:
-                    raise ValueError("storage error")
-            return counts
-
-    def load_approved(self):
-        """Return the approved, validated files for the isolated runtime."""
-        if self.restore() is None:
-            return None
-        path = self.root / (self.approved + ".sealed")
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > LIMIT:
-            raise ValueError("invalid stored input")
-        data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != self.approved:
-            raise ValueError("digest")
-        files = unpack(data, self.private)
-        verify(files)
-        return files
+            return files

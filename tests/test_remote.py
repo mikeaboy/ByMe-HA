@@ -90,3 +90,35 @@ class TunnelTest(unittest.TestCase):
         config = (Path(__file__).resolve().parents[1]/"server"/"config.yaml").read_text()
         version = re.search(r'^version: "([^"]+)"$', config, re.M)[1]
         self.assertIn("HA 商店安裝 · " + version, self.call(self.admin))
+
+    @patch("server.ingress.SUPERVISOR","127.0.0.1")
+    def test_cleanup_review_and_single_use(self):
+        from server.cleanup import Cleanup
+        import sqlite3
+        from contextlib import closing
+        root=self.home/"isolated-multi"
+        root.mkdir()
+        store=root/"messages.sqlite"
+        rooms={"direct:nakul":"<Nakul>","direct:codex":"Codex"}
+        local=make_server(store,self.devices,rooms)
+        self.serve(local)
+        cleanup=Cleanup(None,self.home,rooms,False,"demo-only-secret-123")
+        self.admin=self.serve(panel(SimpleNamespace(bindings={}),local,("127.0.0.1",0),cleanup=cleanup))
+        page=self.call(self.admin)
+        self.assertIn("&lt;Nakul&gt;",page)
+        csrf=re.search('name="csrf" value="([^"]+)"',page)[1]
+        with closing(sqlite3.connect(store)) as db:
+            db.execute("INSERT INTO messages(id,room,body) VALUES('a','direct:nakul','one')")
+            db.commit()
+            page=self.call(self.admin,body=urlencode(dict(action="review",selection="test-nakul",csrf=csrf)),
+                headers={"Content-Type":"application/x-www-form-urlencoded"})
+            self.assertEqual(db.execute("SELECT count(*) FROM messages").fetchone()[0],1)
+            token=re.search('value="(erase-[a-f0-9]+)"',page)[1]
+            self.form(token,"wrong",403)
+            self.assertIn('type="password"',page)
+            self.assertNotIn('demo-only-secret-123',page)
+            self.assertIn("已清除紀錄",self.call(self.admin,body=urlencode(dict(
+                csrf=csrf,action=token,password="demo-only-secret-123")),
+                headers={"Content-Type":"application/x-www-form-urlencoded"}))
+            self.assertEqual(db.execute("SELECT count(*) FROM messages").fetchone()[0],0)
+            self.assertIn("確認已失效",self.form(token,csrf))

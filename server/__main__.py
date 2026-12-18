@@ -27,6 +27,7 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
             imported_bundle = vault.load_approved()
             if imported_bundle is None:
                 raise ValueError("no approved resident bundle")
+    base = root
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if imported_bundle is not None:
         residents, _ = install(imported_bundle, root / "imported")
@@ -53,8 +54,11 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
         host = test_host(options, imported_bundle is not None)
         if host:
             listeners.append(stack.enter_context(make_server(store, devices, rooms, tunnel_host=host)))
+        cleanup = None
         if ingress:
-            listeners.append(stack.enter_context(panel(rpc, sync, vault=vault, devices=devices, host=host,
+            from .cleanup import Cleanup
+            cleanup = Cleanup(vault,base,rooms,imported_bundle is not None,options.get("cleanup_password"))
+            listeners.append(stack.enter_context(panel(rpc, sync, vault=vault, devices=devices, host=host, cleanup=cleanup,
                                                        imported=imported_bundle is not None)))
         for listener in listeners:
             worker = threading.Thread(target=listener.serve_forever, args=(0.05,))
@@ -62,7 +66,7 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
             stack.callback(worker.join)
             stack.callback(listener.shutdown)
         for key, binding in rpc.bindings.items():
-            worker = threading.Thread(target=relay_loop, args=(stop, store, key, binding))
+            worker = threading.Thread(target=relay_loop, args=(stop, store, key, binding, cleanup))
             worker.start()
             stack.callback(worker.join)
         stack.callback(stop.set)

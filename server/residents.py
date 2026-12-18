@@ -3,7 +3,7 @@ import json
 import re
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from types import MappingProxyType
 from pathlib import Path
@@ -126,11 +126,15 @@ def build(stack, root, residents, transport):
     return listener
 
 
-def relay_loop(stop, store, key, binding):
+def relay_loop(stop, store, key, binding, cleanup=None):
     relay = Relay(store, binding.path, "direct:" + key, binding.transport, binding.archive)
     while not stop.wait(0.25):
         try:
-            relay.tick(allow_send=binding.guard.grant.get("end", 0) > time.time()
+            with cleanup.lock if cleanup else nullcontext():
+                if cleanup and key in cleanup.reset:
+                    relay.inbox_cursor = 0
+                    cleanup.reset.discard(key)
+                relay.tick(allow_send=binding.guard.grant.get("end", 0) > time.time()
                        and not binding.guard.stopped)
         except sqlite3.Error:
             if binding.guard.allow("relay_error", 1):

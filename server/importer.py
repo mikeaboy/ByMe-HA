@@ -18,6 +18,16 @@ def _write(path, data):
         os.fsync(stream.fileno())
 
 
+def fingerprint(files):
+    digest = hashlib.sha256()
+    for name, data in sorted(files.items()):
+        digest.update(len(name).to_bytes(4, "big"))
+        digest.update(name.encode())
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return digest.hexdigest()
+
+
 def install(files, destination):
     """Atomically install verified grants, archives and replay-safe history.
 
@@ -26,13 +36,7 @@ def install(files, destination):
     """
     verify(files)
     residents = from_bundle(files)
-    digest = hashlib.sha256()
-    for name, data in sorted(files.items()):
-        digest.update(len(name).to_bytes(4, "big"))
-        digest.update(name.encode())
-        digest.update(len(data).to_bytes(8, "big"))
-        digest.update(data)
-    hexdigest = digest.hexdigest()
+    hexdigest = fingerprint(files)
     destination = Path(destination)
     manifest = destination / "import.json"
     if destination.is_symlink():
