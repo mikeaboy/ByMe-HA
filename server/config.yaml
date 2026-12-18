@@ -1,7 +1,7 @@
 name: ByMe Server
 slug: byme_server
 description: 隔離測試服務，尚未連接正式住戶。
-version: "0.8.0-dev.7"
+version: "0.8.0-dev.8"
 arch: [aarch64]
 startup: application
 boot: manual
@@ -9,6 +9,7 @@ init: false
 options:
   isolated_import_preview: false
 schema:
+  mac_test_host: "str?"
   import_sha256: "str?"
   isolated_import_preview: bool
 map:

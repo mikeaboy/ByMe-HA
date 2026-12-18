@@ -1,0 +1,86 @@
+import json
+import re
+import tempfile
+import threading
+import unittest
+from http.client import HTTPConnection
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.parse import urlencode
+
+from server import Devices, make_server
+from server.ingress import panel
+from server.remote import test_host as configured_host
+
+
+class TunnelTest(unittest.TestCase):
+    def serve(self, server):
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.serve_forever,args=(.02,),daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        return server.server_port
+
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home=Path(tmp.name)
+        self.devices=Devices(self.home/"devices.sqlite")
+        self.host="mac.example.invalid"
+        rooms={"direct:a":"A","group:room":"Group"}
+        local=make_server(self.home/"messages.sqlite",self.devices,rooms)
+        self.serve(local)
+        self.api=self.serve(make_server(self.home/"messages.sqlite",self.devices,rooms,
+                                        tunnel_host=self.host,tunnel_port=0))
+        self.admin=self.serve(panel(SimpleNamespace(bindings={}),local,("127.0.0.1",0),
+                                    devices=self.devices,host=self.host))
+
+    def call(self,port,path="/",body=None,headers=None,status=200):
+        conn=HTTPConnection("127.0.0.1",port,timeout=3)
+        try:
+            conn.request("POST" if body is not None else "GET",path,body,headers or {})
+            res=conn.getresponse()
+            data=res.read().decode()
+            self.assertEqual(res.status,status)
+            return data
+        finally:
+            conn.close()
+
+    def form(self,action,csrf,status=200):
+        return self.call(self.admin,body=urlencode(dict(action=action,csrf=csrf)),
+                         headers={"Content-Type":"application/x-www-form-urlencoded"},status=status)
+
+    def invite(self):
+        page=self.call(self.admin)
+        self.csrf=re.search('name="csrf" value="([^"]+)"',page)[1]
+        return re.search('<code>([^<]+)</code>',self.form("invite",self.csrf))[1]
+
+    def headers(self,token):
+        return {"Host":self.host,"X-Forwarded-Proto":"https","Authorization":"Bearer "+token,
+                "Content-Type":"application/json"}
+
+    @patch("server.ingress.SUPERVISOR","127.0.0.1")
+    def test_pair_revoke(self):
+        self.form("invite","wrong",403)
+        code=self.invite()
+        res=json.loads(self.call(self.api,"/v1/pair","{}",self.headers(code)))
+        self.call(self.api,"/v1/pair","{}",self.headers(code),401)
+        headers=self.headers(res["token"])
+        self.assertEqual(len(json.loads(self.call(self.api,"/v1/rooms",headers=headers))),2)
+        self.assertIn(res["device"][:12],self.call(self.admin))
+        self.form("revoke-"+res["device"],self.csrf)
+        self.call(self.api,"/v1/rooms",headers=headers,status=401)
+
+    def test_boundaries(self):
+        self.call(self.admin,status=403)
+        headers=self.headers("test")
+        for path in ["/","/recipient.der","/v1/pair","/app.js","/mcp","/v1/messages?after=-1"]:
+            self.call(self.api,path,headers=headers,status=404)
+        for extra in [{"Host":"other.invalid"},{"X-Forwarded-Proto":"http"},{"Origin":"https://other.invalid"}]:
+            self.call(self.api,"/v1/rooms",headers={**headers,**extra},status=404)
+        self.assertFalse(configured_host({},False))
+        self.assertFalse(configured_host({"mac_test_host":self.host},True))
+        with self.assertRaises(ValueError):
+            configured_host({"mac_test_host":"https://bad.invalid/path"},False)

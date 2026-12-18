@@ -53,3 +53,7 @@ class Devices:
     def revoke(self, device):
         with self.transaction() as db:
             db.execute("DELETE FROM devices WHERE id=?", (device,))
+
+    def ids(self):
+        with self.transaction() as db:
+            return [row[0] for row in db.execute("SELECT id FROM devices ORDER BY rowid DESC")]

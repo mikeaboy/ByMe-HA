@@ -1,4 +1,4 @@
-"""Local protocol prototype. Bind only to loopback."""
+"""Local protocol and restricted synthetic device API."""
 from pathlib import Path
 import hmac
 import json
@@ -11,7 +11,12 @@ from .chat_content import text_only
 from .devices import Devices
 
 
-def make_server(path, devices, rooms):
+def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100):
+    from .remote import allowed, test_host
+    if tunnel_host:
+        test_host({"mac_test_host":tunnel_host}, False)
+        if not isinstance(devices, Devices):
+            raise ValueError("device store required")
     persistent = isinstance(devices, Devices)
     if not persistent and (not devices or any(not t.isascii() or len(t) < 32 for t in devices)):
         raise ValueError("invalid test credentials")
@@ -38,6 +43,8 @@ def make_server(path, devices, rooms):
             self.wfile.write(data)
 
         def handle_messages(self):
+            if tunnel_host and not allowed(self, tunnel_host):
+                return self.respond(404, {})
             assets = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
                       "/style.css": ("style.css","text/css"), "/sw.js": ("sw.js","text/javascript"),
                       "/icon.svg": ("icon.svg", "image/svg+xml"),
@@ -62,6 +69,10 @@ def make_server(path, devices, rooms):
                 return self.respond(401, {})
             token = header[7:]
             if persistent and self.command == "POST" and self.path == "/v1/pair":
+                if tunnel_host:
+                    size = int(self.headers["Content-Length"])
+                    if size > 64 or json.loads(self.rfile.read(size)) != {}:
+                        return self.respond(400, {})
                 issued = devices.redeem(token)
                 return self.respond(200 if issued else 401, issued or {})
             valid = devices.valid(token) if persistent else any(
@@ -110,4 +121,4 @@ def make_server(path, devices, rooms):
 
         do_POST = do_GET
 
-    return ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    return ThreadingHTTPServer(("0.0.0.0", tunnel_port) if tunnel_host else ("127.0.0.1", 0), Handler)

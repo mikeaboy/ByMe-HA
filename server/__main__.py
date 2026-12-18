@@ -1,4 +1,4 @@
-"""Manual, loopback-only HA development service with synthetic resident."""
+"""Manual, isolated HA development service with synthetic resident."""
 import json
 import os
 import signal
@@ -14,6 +14,7 @@ from . import Devices, make_server
 
 def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport=None,
         imported_bundle=None):
+    options = {}
     vault = None
     if ingress:
         from .vault import Vault
@@ -48,8 +49,12 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
         rpc = build(stack, binding_root, residents, test_transport or offline)
         sync = stack.enter_context(make_server(store, devices, rooms))
         listeners = [rpc, sync]
+        from .remote import test_host
+        host = test_host(options, imported_bundle is not None)
+        if host:
+            listeners.append(stack.enter_context(make_server(store, devices, rooms, tunnel_host=host)))
         if ingress:
-            listeners.append(stack.enter_context(panel(rpc, sync, vault=vault,
+            listeners.append(stack.enter_context(panel(rpc, sync, vault=vault, devices=devices, host=host,
                                                        imported=imported_bundle is not None)))
         for listener in listeners:
             worker = threading.Thread(target=listener.serve_forever, args=(0.05,))
