@@ -263,6 +263,40 @@ class PrivateLinks(unittest.TestCase):
                     detail=api("directory")["live"][group]["detail"]
                     self.assertIn("回覆格式錯誤",detail)
                     self.assertIn("未收到對應回覆請求",detail)
+                    for read_first in (True,False):
+                        send("recover missing peer",group)
+                        a,b=[p.events[k].get(timeout=4) for k in (key,key2)]
+                        p.tool(key,"read_message",id=a)
+                        if read_first:
+                            p.tool(key2,"read_message",id=b)
+                            with closing(sqlite3.connect(links.links["direct:"+key2].path)) as db,db:
+                                db.execute("UPDATE trace SET at=? WHERE op='read' AND ref=?",(mcp.iso(time.time()-110),b))
+                        p.tool(key,"send_message",reply_to=a,text="peer spoke")
+                        def expire(mid):
+                            with closing(sqlite3.connect(links.store)) as db,db:
+                                db.execute("UPDATE group_turns SET deadline=1 WHERE event=?",(mid,))
+                        expire(b)
+                        again=p.events[key2].get(timeout=4)
+                        self.assertNotEqual(b,again)
+                        self.assertTrue(p.events[key].empty())
+                        self.assertTrue(p.tool(key2,"send_message",reply_to=b,text="late")["isError"])
+                        self.assertIn("群聊逾時，單獨重試一次",[e["phase"] for e in history("direct:"+key2)])
+                        if read_first:
+                            result=str(p.tool(key2,"read_message",id=again))
+                            self.assertIn("recover missing peer",result)
+                            self.assertIn("peer spoke",result)
+                            self.assertNotIn("timeout round",result)
+                            self.assertNotIn("isError",p.tool(key2,"send_message",reply_to=again,text="recovered"))
+                            self.assertEqual(api("directory")["live"][group]["used"],2)
+                            follow=p.events[key].get(timeout=4)
+                            p.tool(key,"read_message",id=follow)
+                            p.tool(key,"send_message",reply_to=follow,text="[[PASS]]")
+                        else:
+                            time.sleep(.25)
+                            expire(again)
+                            time.sleep(.8)
+                            self.assertTrue(p.events[key2].empty())
+                            self.assertIn("未讀取（逾時）",api("directory")["live"][group]["detail"])
                     send("write failure",group)
                     for k in (key,key2):
                         event=p.events[k].get(timeout=4)
