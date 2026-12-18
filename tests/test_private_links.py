@@ -115,16 +115,15 @@ class PrivateLinks(unittest.TestCase):
                     p.http("/v1/messages",json.dumps(dict(room=group,body="legacy",id=str(uuid4()))),{"Authorization":"Bearer "+token,"Content-Type":"application/json"})
                     post=dict(room=group,body=media.pack("group question",media.file_data("a.txt",b"abc"*30000)),id=str(uuid4()))
                     for _ in range(2):api("messages",post)
-                    time.sleep(.7)
-                    order=[k for k in (key,key2) if not p.events[k].empty()]
-                    self.assertEqual(len(order),1)
-                    first=order[0]
-                    last=key if first==key2 else key2
-                    event=p.events[first].get(timeout=2)
+                    first,last=key,key2
+                    event=p.events[first].get(timeout=4)
+                    event2=p.events[last].get(timeout=4)
+                    self.assertTrue(p.events[first].empty() and p.events[last].empty())
+                    self.assertEqual(api("directory")["live"][group]["cap"],10)
+                    time.sleep(.2)
                     text=str(p.tool(first,"read_message",id=event))
                     live=api("directory")["live"][group]
-                    self.assertEqual(live["member"],"direct:"+first)
-                    self.assertEqual(live["label"],"已讀取")
+                    self.assertIn("已讀取",str(live))
                     self.assertIn("group question",text)
                     self.assertIn(event,text)
                     self.assertNotIn("reply_to_seq",text)
@@ -132,49 +131,62 @@ class PrivateLinks(unittest.TestCase):
                     self.assertTrue(p.tool(first,"send_message",reply_to="123",text="invalid")["isError"])
                     self.assertTrue(any(e["phase"].startswith("回覆遭拒") for e in history("direct:"+first)))
                     self.assertIn("abc"*30000,text)
-                    self.assertIn("排隊中",live["detail"])
+                    self.assertIn("等待讀取",str(live))
                     for secret in ("other group","hidden","hello","legacy"):
                         self.assertNotIn(secret,text)
-                    send("new input",group)
                     self.assertTrue(p.events[last].empty())
                     p.tool(first,"send_file",reply_to=event,caption="first answer",filename="notes.txt",encoding="utf8",data="file reply")
-                    event2=p.events[last].get(timeout=4)
                     text=str(p.tool(last,"read_message",id=event2))
                     self.assertIn("first answer",text)
                     self.assertIn("file reply",text)
-                    self.assertIn("new input",text)
+                    self.assertIn("group question",text)
                     p.tool(last,"send_message",reply_to=event2,text="next answer")
                     time.sleep(.8)
                     rows=api("messages?after=0")
                     self.assertEqual([x["room"] for x in rows if "answer" in x["body"]],[group,group])
                     self.assertTrue(any("!notes.txt|" in x["body"] and x["room"]==group for x in rows))
-                    for _ in range(2):
-                        for attempt in range(100):
-                            jobs=[k for k in (key,key2) if not p.events[k].empty()]
-                            if jobs:break
-                            time.sleep(.05)
-                        self.assertEqual(len(jobs),1)
-                        k=jobs[0]
-                        job=p.events[k].get(timeout=2)
-                        p.tool(k,"read_message",id=job)
-                        p.tool(k,"send_message",reply_to=job,text="ok")
-                    time.sleep(.6)
+                    follow=p.events[first].get(timeout=4)
+                    self.assertIn("next answer",str(p.tool(first,"read_message",id=follow)))
+                    self.assertEqual(api("directory")["live"][group]["used"],2)
+                    send("new input",group)
+                    self.assertTrue(p.tool(first,"send_message",reply_to=follow,text="old")["isError"])
+                    self.assertEqual(api("directory")["live"][group]["used"],0)
+                    def limit(value):
+                        api("directory",dict(op="group_limit",room=group,limit=value))
+                    limit(1)
+                    a,b=[p.events[k].get(timeout=4) for k in (key,key2)]
+                    for k,mid in [(key,a),(key2,b)]:
+                        self.assertIn("new input",str(p.tool(k,"read_message",id=mid)))
+                    from concurrent.futures import ThreadPoolExecutor
+                    with ThreadPoolExecutor(2) as pool:
+                        answers=list(pool.map(lambda pair:p.tool(pair[0],"send_message",reply_to=pair[1],text="race"),[(key,a),(key2,b)]))
+                    self.assertEqual(sum(not item.get("isError") for item in answers),1)
+                    self.assertEqual(sum("race" in x["body"] for x in api("messages?after=0")),1)
+                    self.assertEqual(api("directory")["live"][group]["used"],1)
+                    limit(0)
+                    send("paused",group)
+                    time.sleep(.5)
                     self.assertTrue(p.events[key].empty() and p.events[key2].empty())
+                    limit(None)
+                    send("pass round",group)
+                    for k in (key,key2):
+                        mid=p.events[k].get(timeout=4)
+                        p.tool(k,"read_message",id=mid)
+                        p.tool(k,"send_message",reply_to=mid,text="[[PASS]]")
+                    self.assertEqual(api("directory")["live"][group]["used"],0)
+                    self.assertFalse(any("[[PASS]]" in row["body"] for row in api("messages?after=0")))
                     # Simulate the first resident missing the deadline without sleeping 90 s.
                     import sqlite3
                     from contextlib import closing
                     send("timeout round",group)
-                    for attempt in range(80):
-                        jobs=[k for k in (key,key2) if not p.events[k].empty()]
-                        if jobs:break
-                        time.sleep(.05)
-                    self.assertEqual(len(jobs),1)
-                    missed=jobs[0]
-                    skipped=p.events[missed].get(timeout=2)
+                    missed=key
+                    skipped=p.events[missed].get(timeout=4)
+                    next_key=key2
+                    turn=p.events[next_key].get(timeout=4)
+                    time.sleep(.2)
                     with closing(sqlite3.connect(links.store)) as db,db:
                         db.execute("UPDATE group_turns SET deadline=1 WHERE event=?",(skipped,))
-                    next_key=key if missed==key2 else key2
-                    turn=p.events[next_key].get(timeout=4)
+                    time.sleep(.65)
                     self.assertIn("未讀取（逾時）",api("directory")["live"][group]["detail"])
                     self.assertIn("群聊未讀取（逾時）",[e["phase"] for e in history("direct:"+missed)])
                     p.tool(missed,"read_message",id=skipped)
@@ -196,9 +208,11 @@ class PrivateLinks(unittest.TestCase):
                     p.tool(next_key,"send_message",reply_to=turn,text="take over")
                     time.sleep(.8)
                     self.assertIn("take over",api("messages?after=0")[-1]["body"])
+                    limit(7)
                     links.close()
                     links=Subscriptions(directory,host,p.receive)
                     server.bindings[key]=links.links[room]
+                    self.assertEqual(api("directory")["live"][group]["limit"],7)
                     self.assertEqual(api("directory")["presence"][room],"online")
                     self.assertIn("已回覆",[x["phase"] for x in history(room)])
                     self.assertNotIn("hello",str(history(room)))
@@ -221,3 +235,30 @@ class PrivateLinks(unittest.TestCase):
                     server.shutdown()
                     worker.join()
                     links.close()
+
+
+class ReplyBudget(unittest.TestCase):
+    def test_default_cap_and_new_user_message(self):
+        import sqlite3
+        from contextlib import closing
+        from server import group_turns as turns
+        with closing(sqlite3.connect(":memory:")) as db,db:
+            turns.install(db)
+            db.executescript("""
+                CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT,room TEXT,body TEXT);
+                CREATE TABLE cards(room TEXT,name TEXT);
+                CREATE TABLE private_links(room TEXT,floor INTEGER);
+                INSERT INTO cards VALUES('a','A'),('b','B');
+                INSERT INTO private_links VALUES('a',0),('b',0);
+            """)
+            room="group:room"
+            for cycle in range(2):
+                seq=db.execute("INSERT INTO messages(room,body) VALUES(?,?)",(room,"new")).lastrowid
+                turns.enqueue(db,room,seq,{"a","b","outside"})
+                self.assertEqual(db.execute("SELECT cap,used FROM discussions").fetchone(),(10,0))
+                for n in range(10):
+                    key,event=db.execute("SELECT member,event FROM group_turns ORDER BY n LIMIT 1").fetchone()
+                    self.assertTrue(turns.publish(db,key,event,str(n)))
+                    self.assertFalse(turns.publish(db,key,event,str(n)))
+                self.assertEqual(db.execute("SELECT used FROM discussions").fetchone()[0],10)
+                self.assertFalse(db.execute("SELECT 1 FROM group_turns").fetchone())

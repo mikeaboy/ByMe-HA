@@ -69,7 +69,24 @@ class Directory:
             now=int(time.time())
             db.execute("DELETE FROM invitations_mobile WHERE expires<=?",(now,))
             ticket=body.get("ticket")
-            if op=="invite":
+            if op=="group_limit":
+                room=body.get("room")
+                cap=body.get("limit")
+                if not self.links or not isinstance(room,str) or room not in self.rooms or not room.startswith("group:"):
+                    raise ValueError("請選擇啟用通道的群組。")
+                if cap is not None and (type(cap) is not int or not 0<=cap<=1000):
+                    raise ValueError("請填入 0 至 1000 的整數，或留空使用自動上限。")
+                if cap is None:
+                    db.execute("DELETE FROM group_limits WHERE room=?",(room,))
+                else:
+                    db.execute("INSERT OR REPLACE INTO group_limits VALUES(?,?)",(room,cap))
+                current=db.execute("SELECT used,participants FROM discussions WHERE room=?",(room,)).fetchone()
+                if current:
+                    total=cap if cap is not None else 5*len(json.loads(current[1]))
+                    db.execute("UPDATE discussions SET cap=? WHERE room=?",(total,room))
+                    if current[0]>=total:db.execute("DELETE FROM group_turns WHERE room=?",(room,))
+                result={"ok":True}
+            elif op=="invite":
                 if db.execute("SELECT count(*) FROM invitations_mobile").fetchone()[0]>=10:
                     raise ValueError("待入住邀請已達上限，請先取消舊邀請。")
                 ticket=secrets.token_hex(12)

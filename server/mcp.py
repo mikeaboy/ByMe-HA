@@ -284,9 +284,14 @@ class Probe:
                 p=dict(name="send_message" if "reply_to" in a else "notify_user")
             if p["name"]=="read_message":
                 mid=a["id"]
-                row=q("SELECT code FROM msg WHERE id=?",(mid,)).fetchone()
+                row=q("SELECT code,kind,answer FROM msg JOIN kinds USING(id) WHERE id=?",(mid,)).fetchone()
                 if not row: raise ValueError()
                 text=row[0]
+                if self.private and row[1]=="group" and row[2] is None and hasattr(self,"store"):
+                    from . import group_turns
+                    text=group_turns.refresh(self.store,self.room,mid)
+                    if text is None:
+                        return dict(isError=True,content=[dict(type="text",text="Discussion closed or replaced. Do not reply.")])
                 self.log("read",mid)
                 return dict(content=media.blocks(text))
             elif p["name"]=="record_activity":
@@ -322,9 +327,15 @@ class Probe:
             elif p["name"]=="send_message":
                 mid=a["reply_to"]
                 reply=attachment or media.text_only(a["text"],5000)
+                shared=self.private and hasattr(self,"store") and q("SELECT 1 FROM kinds WHERE id=? AND kind='group'",(mid,)).fetchone()
+                if shared:q("ATTACH DATABASE ? AS shared",(str(self.store),))
                 q("BEGIN IMMEDIATE")
                 try:
                     row=q("SELECT code,answer,kind FROM msg JOIN kinds USING(id) WHERE id=?",(mid,)).fetchone()
+                    if shared and row[1] is None and q("SELECT 1 FROM trace WHERE ref=? AND op IN ('group_unread','group_no_reply','group_failed')",(mid,)).fetchone():
+                        self.db.rollback()
+                        self.log("late_reply",mid)
+                        return dict(isError=True,content=[dict(type="text",text="Group turn expired. Do not retry or send privately.")])
                     if (not row or (attachment and row[2] not in ("chat","group")) or
                         (row[2]=="echo" and reply!=row[0]) or
                         (row[1] is not None and row[1]!=reply) or
@@ -334,21 +345,21 @@ class Probe:
                             self.log("reply_rejected")
                             return dict(isError=True,content=[dict(type="text",text="Reply rejected. Use the exact id from read_message as reply_to, not a transcript number. Do not replace an existing answer.")])
                         return dict(isError=True,content=[dict(type="text",text="Mismatch")])
-                    if row[2]=="group" and row[1] is None and q(
-                            "SELECT 1 FROM trace WHERE ref=? AND op IN ('group_unread','group_no_reply','group_failed')",(mid,)).fetchone():
-                        self.db.rollback()
-                        self.log("late_reply",mid)
-                        return dict(isError=True,content=[dict(type="text",text="Group turn expired. Do not retry or send privately.")])
                     if row[1] is None:
+                        if shared:
+                            from . import group_turns
+                            if not group_turns.publish(self.db,self.room,mid,reply):
+                                self.db.rollback()
+                                return dict(isError=True,content=[dict(type="text",text="Discussion replaced or limit reached. Do not retry.")])
                         q("UPDATE msg SET answer=? WHERE id=?",(reply,mid))
                         if row[2]=="group":
                             # Do not accumulate a full transcript copy for every answered event.
                             q("UPDATE msg SET code='' WHERE id=?",(mid,))
                         if row[2]=="chat":
                             q("INSERT INTO saved.direct VALUES(?,?,?,?,0)",(mid,"in",time.time(),reply))
-                        if row[2]!="echo":
+                        if row[2]!="echo" and not shared:
                             q("INSERT INTO inbox VALUES(?,?,?)",(mid,row[2],reply))
-                        self.log("matched" if row[2]=="echo" else "replied",mid)
+                        self.log("group_pass" if shared and reply.strip()=="[[PASS]]" else "matched" if row[2]=="echo" else "replied",mid)
                     self.db.commit()
                 except Exception:
                     self.db.rollback()

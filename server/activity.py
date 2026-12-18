@@ -8,8 +8,8 @@ import time
 
 PHASES={"started":"開始工作","progress":"處理中","finished":"已完成"}
 EVENTS={"verified":"訂閱成功","renewed":"訂閱續期","unsubscribed":"取消訂閱",
-        "verification_failed":"訂閱驗證失敗","created_chat":"準備派送私訊","created_group":"輪到群聊發言","group_timeout":"群聊回覆逾時","group_unread":"群聊未讀取（逾時）","group_no_reply":"群聊已讀未回覆（逾時）","group_failed":"群聊派送失敗","read":"已讀取",
-        "reply_rejected":"回覆遭拒，請核對事件 ID 或重複回覆","late_reply":"回覆晚於群聊期限","group_read":"群聊已讀取","group_replied":"群聊已回覆",
+        "verification_failed":"訂閱驗證失敗","created_chat":"準備派送私訊","created_group":"群聊通知","group_timeout":"群聊回覆逾時","group_unread":"群聊未讀取（逾時）","group_no_reply":"群聊已讀未回覆（逾時）","group_failed":"群聊派送失敗","read":"已讀取",
+        "reply_rejected":"回覆遭拒，請核對事件 ID 或重複回覆","late_reply":"回覆晚於群聊期限","group_pass":"暫不接話","group_read":"群聊已讀取","group_replied":"群聊已回覆",
         "replied":"已回覆","notice":"發出通知"}
 
 
@@ -56,7 +56,7 @@ def history(directory,room):
 
 def current(link, now, event=None):
     """Return a label and timestamp only. A webhook receipt is not a model read."""
-    labels={"created_chat":"派送中","created_group":"派送中","read":"已讀取","replied":"已回覆",
+    labels={"group_pass":"暫不接話","created_chat":"派送中","created_group":"派送中","read":"已讀取","replied":"已回覆",
             "notice":"已發通知","group_timeout":"群聊回覆逾時","group_unread":"群聊未讀取（逾時）","group_no_reply":"群聊已讀未回覆（逾時）","group_failed":"群聊派送失敗"}
     query="SELECT at,op FROM trace WHERE (op IN ("+",".join("?"*len(labels))+") OR op LIKE 'webhook_%')"
     args=tuple(labels)
@@ -105,15 +105,22 @@ def live(links,states):
     for room,key,status in read(links.store,"SELECT room,member,status FROM turn_results WHERE ended>?",(now-30,)):
         if key in links.directory.rooms:
             detail.setdefault(room,[]).append(links.directory.rooms[key]+" "+status)
-    for room,key in read(links.store,"SELECT room,member FROM group_turns t WHERE deadline IS NULL AND seq=(SELECT seq FROM group_turns s WHERE s.room=t.room ORDER BY n LIMIT 1) ORDER BY n"):
+    for room,key in read(links.store,"SELECT room,member FROM group_turns WHERE deadline IS NULL ORDER BY n"):
         if key in links.directory.rooms:
-            label=links.directory.rooms[key]+" 排隊中"
+            label=links.directory.rooms[key]+" 派送中"
             if label not in detail.setdefault(room,[]):detail[room].append(label)
     for room,key,event,deadline in read(links.store,
             "SELECT room,member,event,deadline FROM group_turns WHERE deadline IS NOT NULL"):
         if key in links.links and states.get(key)=="online" and deadline>now:
-            result[room]=dict(current(links.links[key],now,event),member=key)
+            action=current(links.links[key],now,event)
+            if room in result:
+                detail.setdefault(room,[]).append(links.directory.rooms.get(key,"")+" "+action["label"])
+            else:result[room]=dict(action,member=key)
     for room,items in detail.items():
         item=result.setdefault(room,dict(label="",at=None))
         item["detail"]="、".join(items)
+    for room,cap in read(links.store,"SELECT room,cap FROM group_limits"):
+        result.setdefault(room,dict(label="",at=None))["limit"]=cap
+    for room,cap,used in read(links.store,"SELECT room,cap,used FROM discussions"):
+        result.setdefault(room,dict(label="",at=None)).update(cap=cap,used=used)
     return result
