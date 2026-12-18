@@ -170,6 +170,7 @@ class Cleanup:
                 if remove:
                     self.remove_test(root,key)
                     return "已移除住戶 · "+label
+                if getattr(self,"links",None):self.links.clear_messages("direct:"+key)
                 with closing(sqlite3.connect(root/"messages.sqlite")) as db, db:
                     session = root/key/"session.sqlite"
                     if session.exists():
@@ -187,6 +188,7 @@ class Cleanup:
         if not re.fullmatch("nakul|codex|[a-f0-9]{24}",key):
             raise ValueError("unknown test resident")
         room = "direct:"+key
+        if getattr(self,"links",None):self.links.disconnect(room)
         folder = root/key
         if folder.is_symlink():
             raise ValueError("unsafe folder")

@@ -1,4 +1,4 @@
-"""Manual, isolated HA development service with synthetic resident."""
+"""HA device sync, isolated demo residents and opt-in private subscriptions."""
 import json
 import os
 import signal
@@ -59,12 +59,16 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
         from .remote import test_host
         host = test_host(options, imported_bundle is not None)
         if host:
+            from .subscriptions import Subscriptions
+            links=Subscriptions(sync.directory,host)
+            stack.callback(links.close)
             listeners.append(stack.enter_context(make_server(store, devices, rooms, tunnel_host=host,directory=sync.directory)))
         cleanup = None
         if ingress:
             from .cleanup import Cleanup
             cleanup = Cleanup(vault,base,rooms,imported_bundle is not None,options.get("cleanup_password"))
             cleanup.rpc = rpc
+            cleanup.links = sync.directory.links
             cleanup.lock = sync.directory.lock
             listeners.append(stack.enter_context(panel(rpc, sync, vault=vault, devices=devices, host=host, cleanup=cleanup,
                                                        imported=imported_bundle is not None)))

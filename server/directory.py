@@ -12,6 +12,7 @@ class Directory:
     def __init__(self, path, rooms):
         self.path, self.rooms = path, rooms
         self.lock = threading.RLock()
+        self.links = None
         with closing(sqlite3.connect(path)) as db, db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS cards(room TEXT PRIMARY KEY, name TEXT, data TEXT);
@@ -39,8 +40,8 @@ class Directory:
                 groups["group:room"]=[k for k in rooms if k.startswith("direct:")]
             pending=[dict(ticket=t,expires=e) for t,e in db.execute(
                 "SELECT ticket,expires FROM invitations_mobile WHERE expires>? ORDER BY expires DESC",(time.time(),))]
-            # Admission creates a card only. No subscription provider is connected yet.
             presence={room:"inviting" for room in cards}
+            if self.links:presence.update(self.links.presence())
             return dict(rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence)
 
     def change(self, body):
@@ -48,6 +49,15 @@ class Directory:
             raise ValueError()
         op=body.get("op")
         with self.lock, closing(sqlite3.connect(self.path)) as db:
+            if op in ("setup_subscription","disconnect_subscription"):
+                if not self.links:raise ValueError("訂閱入口未啟用，請檢查 HA 版本和 mac_test_host。")
+                if op=="setup_subscription":return self.links.setup(body.get("room"))
+                room=body.get("room")
+                if not isinstance(room,str) or room not in self.links.links:raise ValueError("找不到通道。")
+                self.links.disconnect(room)
+                return {"disconnected":True}
+            if op=="unlink" and self.links and isinstance(body.get("room"),str):
+                self.links.disconnect(body["room"])
             db.execute("BEGIN IMMEDIATE")
             now=int(time.time())
             db.execute("DELETE FROM invitations_mobile WHERE expires<=?",(now,))

@@ -1,4 +1,4 @@
-"""Local protocol and restricted synthetic device API."""
+"""Shared HA device API and explicitly authorized private MCP routes."""
 from pathlib import Path
 import hmac
 import hashlib
@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 from .chat_content import text_only
 from .devices import Devices
+from . import mcp
 
 
 def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, directory=None):
@@ -31,7 +32,7 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
         from .directory import Directory
         directory = Directory(path,rooms)
 
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(mcp.Handler):
         def setup(self):
             self.request.settimeout(10)
             super().setup()
@@ -48,13 +49,19 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 self.send_header("ByMe-Room-Count", str(len(rooms)))
                 if directory:
                     self.send_header("ByMe-Directory",hashlib.sha256(
-                        json.dumps(rooms,sort_keys=True).encode()).hexdigest()[:20])
+                        json.dumps([rooms,directory.links.presence() if directory.links else {}],sort_keys=True).encode()).hexdigest()[:20])
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
 
         def handle_messages(self):
+            if tunnel_host and directory and directory.links and self.path.partition("?")[0] in directory.links.routes:
+                if (self.headers.get_all("Host")!=[tunnel_host] or
+                    self.headers.get_all("X-Forwarded-Proto")!=["https"] or
+                    self.headers.get_all("Transfer-Encoding")):
+                    return self.respond(404,{})
+                return directory.links.dispatch(self)
             if tunnel_host and not allowed(self, tunnel_host):
                 return self.respond(404, {})
             if self.command=="GET" and self.path=="/mobile":

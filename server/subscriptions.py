@@ -1,0 +1,173 @@
+"""Opt-in, per-card OAuth and verified event delivery on the existing tunnel."""
+from contextlib import closing
+from pathlib import Path
+import secrets
+import shutil
+import sqlite3
+import threading
+import time
+
+from . import mcp
+from .bridge import Relay
+from .residents import Binding, Resident
+
+
+class Subscriptions:
+    def __init__(self, directory, host, transport=mcp.deliver):
+        self.directory = directory
+        self.host = host
+        self.transport = transport
+        self.store = Path(directory.path)
+        self.root = self.store.parent / "private-links"
+        self.root.mkdir(mode=0o700,exist_ok=True)
+        self.links = {}
+        self.routes = {}
+        self.stop = threading.Event()
+        self.threads = []
+        with closing(sqlite3.connect(self.store)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS private_links(
+                room TEXT PRIMARY KEY, host TEXT, route TEXT, floor INTEGER)""")
+            rows = db.execute("""SELECT room,route FROM private_links
+                JOIN cards USING(room) WHERE host=? AND room NOT IN
+                (SELECT room FROM removed_rooms)""",(host,)).fetchall()
+        for room,route in rows:
+            if room in directory.rooms:
+                self.attach(room,route)
+        directory.links = self
+
+    def attach(self,room,route):
+        Resident(room.split(":")[1],room,route,"https://"+self.host)
+        prefix="/residents/"+room.split(":")[1]
+        folder=self.root/route.split("/")[-1]
+        if folder.is_symlink():raise ValueError("unsafe folder")
+        folder.mkdir(mode=0o700,exist_ok=True)
+        guard=mcp.Guard("https://"+self.host,route,folder,prefix)
+        path=folder/"private.sqlite"
+        archive=folder/"history.sqlite"
+        probe=mcp.Probe(path,self.transport,archive)
+        with closing(probe.db):
+            if guard.grant.get("end",0)>time.time():
+                probe.restore()
+            else:
+                probe.db.execute("DELETE FROM subs")
+                probe.db.execute("DELETE FROM saved.renewals")
+        link=Binding(guard,path,archive,route,self.transport)
+        self.links[room]=link
+        for uri in (route,guard.meta,guard.auth_meta,
+                    *(prefix+"/"+op for op in ("register","authorize","approve","token"))):
+            self.routes[uri]=(room,link)
+        thread=threading.Thread(target=self.pump,args=(room,link),daemon=True)
+        self.threads=[t for t in self.threads if t.is_alive()]+[thread]
+        thread.start()
+        return link
+
+    def setup(self,room):
+        with closing(sqlite3.connect(self.store)) as db, db:
+            if not isinstance(room,str) or room not in self.directory.rooms or not db.execute(
+                    "SELECT 1 FROM cards WHERE room=?",(room,)).fetchone():
+                raise ValueError("請選擇透過邀請建立的住戶。")
+            link=self.links.get(room)
+            if not link:
+                if len(self.links)>=32:
+                    raise ValueError("已達 32 個通道，請先解除不用的訂閱。")
+                route="/mcp/"+secrets.token_urlsafe(32)
+                db.execute("INSERT OR REPLACE INTO private_links VALUES(?,?,?,NULL)",
+                           (room,self.host,route))
+                db.commit()
+                link=self.attach(room,route)
+        with link.access:
+            authorized=link.guard.grant.get("end",0)>time.time()
+            if not authorized:
+                probe=mcp.Probe(link.path,link.transport,link.archive)
+                with closing(probe.db):
+                    probe.db.execute("DELETE FROM subs")
+                    probe.db.execute("DELETE FROM saved.renewals")
+            return dict(endpoint=link.guard.resource,pin="" if authorized else link.guard.pair(),
+                        authorized=authorized)
+
+    def disconnect(self,room):
+        link=self.links.get(room)
+        if not link:
+            return
+        with link.access:
+            link.guard.revoke()
+            with closing(sqlite3.connect(self.store)) as db, db:
+                db.execute("DELETE FROM private_links WHERE room=?",(room,))
+            self.links.pop(room)
+            self.routes={k:v for k,v in self.routes.items() if v[1] is not link}
+            link.guard.close()
+            shutil.rmtree(link.path.parent)
+
+    def clear_messages(self,room):
+        link=self.links.get(room)
+        if not link:return
+        with link.access, closing(sqlite3.connect(link.path)) as db, db:
+            db.execute("ATTACH DATABASE ? AS saved",(str(link.archive),))
+            for table in ("inbox","msg","kinds","saved.direct","saved.notices","saved.work_journal"):
+                db.execute("DELETE FROM "+table)
+            link.guard.reset_inbox=True
+
+    def active(self,link):
+        if link.guard.stopped or link.guard.grant.get("end",0)<=time.time():
+            return False
+        with closing(sqlite3.connect(link.path)) as db:
+            return db.execute("SELECT count(*) FROM subs WHERE expires>?",(time.time(),)).fetchone()[0]==1
+
+    def floor(self,room):
+        with closing(sqlite3.connect(self.store)) as db:
+            row=db.execute("SELECT floor FROM private_links WHERE room=?",(room,)).fetchone()
+            return row[0] if row else None
+
+    def presence(self):
+        with self.directory.lock:
+            return self._presence()
+
+    def _presence(self):
+        states={}
+        for room,link in list(self.links.items()):
+            if room not in self.directory.rooms or link.guard.stopped:
+                continue
+            if self.floor(room) is not None:
+                states[room]="online" if self.active(link) else "offline"
+        return states
+
+    def dispatch(self,request):
+        item=self.routes.get(request.path.partition("?")[0])
+        if not item:
+            return request.respond(404,{})
+        room,link=item
+        listener=request.server
+        with link.access:
+            if link.guard.stopped or room not in self.directory.rooms or self.stop.is_set():
+                return request.respond(404,{})
+            request.server=link
+            try:
+                if request.command=="GET":
+                    return mcp.GateHTTP.do_GET(request)
+                return mcp.GateHTTP.do_POST(request)
+            finally:
+                request.server=listener
+
+    def pump(self,room,link):
+        relay=Relay(self.store,link.path,room,link.transport,link.archive)
+        while not self.stop.wait(.5):
+            with link.access:
+                if link.guard.stopped or room not in self.directory.rooms:
+                    return
+                try:
+                    if getattr(link.guard,"reset_inbox",False):
+                        relay.inbox_cursor=0
+                        link.guard.reset_inbox=False
+                    if self.active(link):
+                        floor=self.floor(room)
+                        if floor is not None:
+                            relay.tick(min_seq=floor)
+                except (OSError,ValueError,sqlite3.Error):
+                    if link.guard.allow("delivery_error",1):
+                        link.guard.log.warning("private_delivery_error")
+
+    def close(self):
+        self.stop.set()
+        for t in self.threads:t.join()
+        for link in self.links.values():
+            with link.access:link.guard.close()

@@ -15,7 +15,7 @@ class Relay:
         with closing(sqlite3.connect(store)) as db:
             db.execute("CREATE TABLE IF NOT EXISTS dispatch(id TEXT PRIMARY KEY, state TEXT)")
 
-    def tick(self, allow_send=True):
+    def tick(self, allow_send=True, min_seq=0):
         with closing(sqlite3.connect(self.session)) as src, closing(sqlite3.connect(self.store)) as db:
             # Reconcile once on startup, then copy only newly appended rows.
             incoming = src.execute("""SELECT rowid,id,body FROM inbox
@@ -33,9 +33,9 @@ class Relay:
                 return
             with db:
                 db.execute("BEGIN IMMEDIATE")
-                item = db.execute("""SELECT id,body FROM messages WHERE room=? AND id NOT LIKE 'reply:%' AND id NOT LIKE 'legacy:%'
+                item = db.execute("""SELECT id,body FROM messages WHERE room=? AND seq>? AND id NOT LIKE 'reply:%' AND id NOT LIKE 'legacy:%'
                     AND NOT EXISTS(SELECT 1 FROM dispatch WHERE dispatch.id=messages.id)
-                    ORDER BY seq LIMIT 1""", (self.room,)).fetchone()
+                    ORDER BY seq LIMIT 1""", (self.room,min_seq)).fetchone()
                 if not item:
                     return
                 mid, body = item

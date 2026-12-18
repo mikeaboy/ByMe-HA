@@ -164,12 +164,12 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
 <style>body{{font:17px system-ui;margin:3em auto;padding:0 1em;max-width:34em;
 background:#f3f6f5;color:#143f41}}article{{background:white;padding:1.5em;border-radius:18px}}
 select{{max-width:100%;font:inherit;padding:.5em}}button{{font:inherit;padding:.6em;margin:.2em 0}}code{{overflow-wrap:anywhere;user-select:all}}p{{line-height:1.65;overflow-wrap:anywhere}}a{{color:#156461}}small{{color:#7e5028}}</style>
-<article><small>HA 商店安裝 · 0.8.0-dev.15</small><h1>ByMe Server</h1>
-<p>訊息服務　{chat}</p><p>MCP 授權端點（{len(active)} 戶）　{auth}</p>
+<article><small>HA 商店安裝 · 0.8.0-dev.16</small><h1>ByMe Server</h1>
+<p>訊息服務　{chat}</p><p>本機測試 MCP 端點（{len(active)} 戶）　{auth}</p>
 <h2>手機與 Mac 連線</h2>{controls(result)}
 {cleanup_controls(files,cleanup_result)}
 <h2>加密副本</h2><p>{note}</p><p>移轉副本不派送訊息。</p>
-<p>版本更新　由 HA 應用程式商店管理</p><hr><p>{'已載入住戶副本至本機隔離路由；外部訊息派送及 Tunnel 尚未啟用。' if imported else '目前為隔離測試模式，尚未連接正式住戶、AI 或智慧家庭設備。'}</p>
+<p>版本更新　由 HA 應用程式商店管理</p><hr><p>{'已載入住戶副本至本機隔離路由；外部訊息派送及 Tunnel 尚未啟用。' if imported else '新住戶可在私聊中設定 MCP 訂閱。僅派送訂閱後的新私訊，不控制智慧家庭設備。'}</p>
 <a href="./">重新檢查服務狀態</a></article></html>""".encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")

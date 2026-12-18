@@ -105,6 +105,7 @@ class CallbackError(Exception):
 
 class Probe:
     def __init__(self, path, transport=deliver, archive=None):
+        self.private = Path(path).name=="private.sqlite"
         self.restored_count = 0
         self.send = transport
         self.db = sqlite3.connect(path, isolation_level=None)
@@ -187,12 +188,12 @@ class Probe:
             return dict(protocolVersion="2025-03-26",capabilities={"tools":{},"events":{}},
                         serverInfo=dict(name="ByMe Events Probe",version="0.6.3"))
         if method=="events/list":
-            return {"events":[dict(name=EVENT,description="Synthetic test only. Use room=demo.",
+            return {"events":[dict(name=EVENT,description=("Private ByMe messages for this authorized resident only. Use room=private." if self.private else "Synthetic test only. Use room=demo."),
                 delivery=["webhook"],inputSchema=schema("room"),payloadSchema=schema("room","id"))]}
         if method in ("events/subscribe","events/unsubscribe"):
             self.log("subscribe_received" if method=="events/subscribe" else "unsubscribe_received")
             d=p["delivery"]
-            if p["name"]!=EVENT or p["arguments"]!={"room":"demo"} or d["mode"]!="webhook":
+            if p["name"]!=EVENT or p["arguments"]!={"room":"private" if self.private else "demo"} or d["mode"]!="webhook":
                 raise ValueError()
             url=d["url"]
             try:
@@ -204,6 +205,8 @@ class Probe:
                 q("DELETE FROM subs WHERE url=?",(url,))
                 self.log("unsubscribed")
                 return {}
+            if self.private and q("SELECT 1 FROM subs WHERE url<>? AND expires>?",(url,time.time())).fetchone():
+                raise ValueError("another subscription is active")
             raw_key=d.get("secret")
             if not isinstance(raw_key,str) or not raw_key.startswith("whsec_"):
                 self.log("secret_format_rejected")
@@ -245,6 +248,10 @@ class Probe:
                 refreshed=bool(row and row[2]>now)
                 if refreshed and row[1]!=key:
                     q("INSERT OR REPLACE INTO rotation VALUES(?,?,?)",(sid,row[1],min(now+60,row[2])))
+                if self.private and not refreshed:
+                    # Establish a new delivery boundary before exposing the subscription.
+                    with closing(sqlite3.connect(self.store)) as store, store:
+                        store.execute("UPDATE private_links SET floor=(SELECT coalesce(max(seq),0) FROM messages) WHERE room=?",(self.room,))
                 q("INSERT OR REPLACE INTO subs VALUES(?,?,?,?)",(url,sid,key,expires))
                 if refreshed:
                     q("INSERT INTO saved.stats VALUES(?,1,?) ON CONFLICT(sid) DO UPDATE SET n=n+1,updated=excluded.updated",(sid,now))
@@ -266,7 +273,7 @@ class Probe:
                   dict(name="notify_user",description="Send a standalone test notification to the Mac. At most 3 per rolling minute. No reply_to. Use a unique alphanumeric request_id.",
                   inputSchema=schema("request_id","text"),annotations={"readOnlyHint":False,
                   "destructiveHint":False,"idempotentHint":True,"openWorldHint":False}),
-                  dict(name="send_message",description="Reply to a test message by id. For a code, echo it exactly. Chat replies can use multiple lines and fenced code, up to 5000 characters.",
+                  dict(name="send_message",description="Reply to a ByMe message by id. For a code, echo it exactly. Chat replies can use multiple lines and fenced code, up to 5000 characters.",
                   inputSchema=schema("reply_to","text"),annotations={"readOnlyHint":False,
                   "destructiveHint":False,"idempotentHint":True,"openWorldHint":False})]}
         if method=="tools/call":
@@ -580,8 +587,8 @@ class GateHTTP:
             return self.response(400,dict(error="invalid_request"))
         diag("AUTH_FORM_READY")
         return self.response(200,f"""<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><title>ByMe 授權</title>
-        <h2>連結 ChatGPT 與 ByMe</h2><p>允許讀取指定測試訊息、回覆、發送通知及管理事件訂閱。</p>
-        <p>只在你親自從 ChatGPT 開始連線、網址正確時繼續。到 Mac 的 ByMe 點「配對碼」。請勿把配對碼傳給任何人。</p>
+        <h2>連結 ChatGPT 與 ByMe</h2><p>允許讀取此住戶的指定私聊訊息、回覆、發送通知及管理事件訂閱。</p>
+        <p>只在你親自從 ChatGPT 開始連線、網址正確時繼續。到 ByMe 的住戶私聊點「設定訂閱」，取得 AI 授權碼。請勿把配對碼傳給任何人。</p>
         <form action="{g.prefix}/approve" method="post"><input type="hidden" name="nonce" value="{nonce}">
         <input name="pin" type="password" autocomplete="off" required placeholder="一次性配對碼">
         <button>同意並連結</button></form></html>""",{"Set-Cookie":f"{g.cookie}={nonce}; Secure; HttpOnly; Path=/; SameSite=Lax; Max-Age=180"})
@@ -678,6 +685,9 @@ class Handler(GateHTTP,BaseHTTPRequestHandler):
             if req["method"].startswith("notifications/") and rid is None: return self.reply(202)
             app=Probe(self.server.path,self.server.transport,getattr(self.server,"archive",None))
             try:
+                if app.private:
+                    app.store=self.server.path.parents[2]/"messages.sqlite"
+                    app.room="direct:"+self.server.guard.prefix.split("/")[-1]
                 result=app.rpc(req["method"],req.get("params",{}))
             finally:
                 app.db.close()
@@ -734,7 +744,7 @@ def send(path,content,transport=deliver,kind="chat",archive=None,room_id=None):
             if archive and kind=="chat":
                 db.execute("INSERT INTO saved.direct VALUES(?,?,?,?,1)",(mid,"out",time.time(),text))
             db.execute("INSERT INTO trace(at,op,ref) VALUES(?,?,?)",(stamp,"created_"+kind,mid))
-        event=dict(eventId=mid,name=EVENT,timestamp=stamp,data=dict(room="demo",id=mid),cursor=None)
+        event=dict(eventId=mid,name=EVENT,timestamp=stamp,data=dict(room="private" if path.name=="private.sqlite" else "demo",id=mid),cursor=None)
         for attempt in range(3):
             if not db.execute("SELECT 1 FROM subs WHERE url=? AND sid=? AND key=? AND expires>?",(url,sid,key,time.time())).fetchone():
                 return "訂閱已變更，停止傳送。"
