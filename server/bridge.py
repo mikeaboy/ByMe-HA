@@ -33,7 +33,7 @@ class Relay:
                 return
             with db:
                 db.execute("BEGIN IMMEDIATE")
-                item = db.execute("""SELECT id,body FROM messages WHERE room=? AND id NOT LIKE 'reply:%'
+                item = db.execute("""SELECT id,body FROM messages WHERE room=? AND id NOT LIKE 'reply:%' AND id NOT LIKE 'legacy:%'
                     AND NOT EXISTS(SELECT 1 FROM dispatch WHERE dispatch.id=messages.id)
                     ORDER BY seq LIMIT 1""", (self.room,)).fetchone()
                 if not item:
