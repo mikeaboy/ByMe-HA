@@ -1,10 +1,13 @@
-name: ByMe server (test)
+name: ByMe Server
 slug: byme_server
-description: ByMe v0.8 isolated development service
-version: "0.8.0-dev.2"
+description: 私人隔離測試服務，尚未連接正式住戶。
+version: "0.8.0-dev.3"
 arch: [aarch64]
 startup: application
 boot: manual
 init: false
 options: {}
 schema: {}
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:forum-outline

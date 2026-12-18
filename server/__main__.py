@@ -6,10 +6,11 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 
 from .bridge import Relay
+from .ingress import panel
 from . import Devices, make_server, mcp
 
 
-def run(root, stop, ready=None):
+def run(root, stop, ready=None, ingress=False):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     devices = Devices(root / "devices.sqlite")
     route = "/mcp/test"
@@ -24,7 +25,10 @@ def run(root, stop, ready=None):
         rpc = stack.enter_context(mcp.server(path, route, 0, offline, guard))
         sync = stack.enter_context(make_server(root / "messages.sqlite", devices,
                                               {"direct:codex":"Codex", "direct:nakul":"Nakul", "group:room":"共用客廳"}))
-        for listener in (rpc, sync):
+        listeners = [rpc, sync]
+        if ingress:
+            listeners.append(stack.enter_context(panel(rpc, sync)))
+        for listener in listeners:
             worker = threading.Thread(target=listener.serve_forever, args=(0.05,))
             worker.start()
             stack.callback(worker.join)
@@ -41,4 +45,4 @@ if __name__ == "__main__":
     os.umask(0o077)
     stopped = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
-    run(Path("/data/byme-test"), stopped)
+    run(Path("/data/byme-test"), stopped, ingress=True)
