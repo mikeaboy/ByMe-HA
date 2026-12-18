@@ -1,0 +1,121 @@
+"""The phone and desktop share one owner's test directory and message store."""
+from contextlib import closing
+import json
+import secrets
+import sqlite3
+import threading
+import time
+import unicodedata
+
+
+class Directory:
+    def __init__(self, path, rooms):
+        self.path, self.rooms = path, rooms
+        self.lock = threading.RLock()
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS cards(room TEXT PRIMARY KEY, name TEXT, data TEXT);
+                CREATE TABLE IF NOT EXISTS invitations_mobile(ticket TEXT PRIMARY KEY, expires INTEGER);
+                CREATE TABLE IF NOT EXISTS circles(room TEXT PRIMARY KEY, name TEXT, members TEXT);
+                CREATE TABLE IF NOT EXISTS message_times(seq INTEGER PRIMARY KEY, at INTEGER);
+                CREATE TRIGGER IF NOT EXISTS message_clock AFTER INSERT ON messages BEGIN
+                    INSERT OR REPLACE INTO message_times VALUES(new.seq,unixepoch());
+                END;
+                CREATE TRIGGER IF NOT EXISTS forget_clock AFTER DELETE ON messages BEGIN
+                    DELETE FROM message_times WHERE seq=old.seq;
+                END;
+            """)
+            for table in ("cards","circles"):
+                for key,name in db.execute("SELECT room,name FROM "+table+" WHERE room NOT IN (SELECT room FROM removed_rooms)"):
+                    rooms[key]=name
+
+    def snapshot(self):
+        with self.lock, closing(sqlite3.connect(self.path)) as db:
+            rooms=self.rooms.copy()
+            cards={k:json.loads(data) for k,data in db.execute("SELECT room,data FROM cards") if k in rooms}
+            groups={k:[m for m in json.loads(ids) if m in rooms]
+                    for k,ids in db.execute("SELECT room,members FROM circles") if k in rooms}
+            if "group:room" in rooms:
+                groups["group:room"]=[k for k in rooms if k.startswith("direct:")]
+            pending=[dict(ticket=t,expires=e) for t,e in db.execute(
+                "SELECT ticket,expires FROM invitations_mobile WHERE expires>? ORDER BY expires DESC",(time.time(),))]
+            return dict(rooms=rooms, cards=cards, groups=groups, pending=pending)
+
+    def change(self, body):
+        if not isinstance(body,dict):
+            raise ValueError()
+        op=body.get("op")
+        with self.lock, closing(sqlite3.connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            now=int(time.time())
+            db.execute("DELETE FROM invitations_mobile WHERE expires<=?",(now,))
+            ticket=body.get("ticket")
+            if op=="invite":
+                if db.execute("SELECT count(*) FROM invitations_mobile").fetchone()[0]>=10:
+                    raise ValueError("待入住邀請已達上限，請先取消舊邀請。")
+                ticket=secrets.token_hex(12)
+                db.execute("INSERT INTO invitations_mobile VALUES (?,?)",(ticket,now+86400))
+                result={"ticket":ticket}
+            elif op in ("cancel","admit"):
+                if not isinstance(ticket,str) or not db.execute("DELETE FROM invitations_mobile WHERE ticket=?",(ticket,)).rowcount:
+                    raise ValueError("邀請已取消、已使用或已到期。")
+                result={"ok":True}
+                if op=="admit":
+                    data=body.get("card")
+                    if not isinstance(data,dict) or data.get("ticket")!=ticket:
+                        raise ValueError("入住卡的 ticket 與選定邀請不符。")
+                    card={k:clean(data.get(k,""),limit,k not in ("name","icon"))
+                          for k,limit in dict(name=16,icon=12,appearance=54,core=42,voice=36,habit=50,motion=2,greeting=36).items()}
+                    if card["motion"] not in ("","安靜","探索"):
+                        raise ValueError("動作請使用安靜或探索。")
+                    room="direct:"+secrets.token_hex(12)
+                    self.check_name(card["name"])
+                    db.execute("INSERT INTO cards VALUES(?,?,?)",(room,card["name"],json.dumps(card)))
+                    result={"room":room,"name":card["name"]}
+            elif op=="group":
+                members=body.get("members")
+                if not isinstance(members,list) or not 2<=len(members)<=64 or not all(
+                        isinstance(k,str) and k.startswith("direct:") and k in self.rooms for k in members
+                        ) or len(set(members))!=len(members):
+                    raise ValueError("請選擇至少兩位不同的現有住戶。")
+                name=clean(body.get("name"),24)
+                self.check_name(name)
+                room="group:"+secrets.token_hex(12)
+                db.execute("INSERT INTO circles VALUES(?,?,?)",(room,name,json.dumps(members)))
+                result={"room":room,"name":name}
+            elif op=="unlink":
+                room=body.get("room")
+                if not isinstance(room,str) or room not in self.rooms or not db.execute(
+                        "DELETE FROM cards WHERE room=?",(room,)).rowcount:
+                    raise ValueError("僅能解除透過入住卡新增的住戶。")
+                for key,items in db.execute("SELECT room,members FROM circles").fetchall():
+                    ids=json.loads(items)
+                    if room in ids:
+                        ids.remove(room)
+                        db.execute("UPDATE circles SET members=? WHERE room=?",(json.dumps(ids),key))
+                db.execute("INSERT INTO removed_rooms VALUES(?)",(room,))
+                result={"unlinked":room}
+            else:
+                raise ValueError()
+            db.commit()
+            if "room" in result:
+                self.rooms[result["room"]]=result["name"]
+            if "unlinked" in result:
+                self.rooms.pop(room,None)
+            return result
+
+    def check_name(self, name):
+        if len(self.rooms)>=256:
+            raise ValueError("房間數量已達上限。")
+        if any(v.casefold()==name.casefold() for v in self.rooms.values()):
+            raise ValueError("名稱已使用，請換一個名字。")
+
+
+def clean(value,limit,optional=False):
+    if not isinstance(value,str):
+        raise ValueError()
+    value=unicodedata.normalize("NFC",value.strip())
+    if (not optional and not value) or len(value)>limit or any(
+            unicodedata.category(ch) in ("Cc","Cs") or ch in "\u202e\u202d" for ch in value):
+        raise ValueError("請檢查入住卡或群組名稱的內容與長度。")
+    return value

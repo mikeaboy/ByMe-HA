@@ -59,12 +59,13 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
         from .remote import test_host
         host = test_host(options, imported_bundle is not None)
         if host:
-            listeners.append(stack.enter_context(make_server(store, devices, rooms, tunnel_host=host)))
+            listeners.append(stack.enter_context(make_server(store, devices, rooms, tunnel_host=host,directory=sync.directory)))
         cleanup = None
         if ingress:
             from .cleanup import Cleanup
             cleanup = Cleanup(vault,base,rooms,imported_bundle is not None,options.get("cleanup_password"))
             cleanup.rpc = rpc
+            cleanup.lock = sync.directory.lock
             listeners.append(stack.enter_context(panel(rpc, sync, vault=vault, devices=devices, host=host, cleanup=cleanup,
                                                        imported=imported_bundle is not None)))
         for listener in listeners:

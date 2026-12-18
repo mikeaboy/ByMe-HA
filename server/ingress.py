@@ -54,14 +54,14 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                 f'<input type="hidden" name="csrf" value="{csrf}">'
                 '<select required name="selection"><option value="">請選擇來源與住戶</option>'
                 +options+'</select><br><button name="action" value="review">清除紀錄（保留住戶）</button> '
-                '<button name="action" value="remove">移除住戶與配對</button></form>' 
+                '<button name="action" value="remove">移除住戶與配對</button></form>'
                 '<p>只處理選定來源。移除住戶也會撤銷該戶授權。共用裝置配對、群組及其他住戶保留。</p>')
 
     def controls(note):
         if not enabled:
             return "<p>Mac 測試入口未啟用。須關閉匯入預覽並設定 mac_test_host。</p>"
         origin = escape(socket.gethostname().replace("_","-"))
-        lines = [f"<p>Mac 網址　https://{escape(host)}<br>Tunnel 內部目的地　http://{origin}:8100</p>",
+        lines = [f'<p>手機版　<a target="_blank" rel="noreferrer" href="https://{escape(host)}/mobile/">開啟 ByMe 手機版</a><br>手機網址　https://{escape(host)}/mobile/<br>Mac 網址　https://{escape(host)}<br>Tunnel 內部目的地　http://{origin}:8100</p>',
                  "<p>Mac v0.8.0 以上已配對時會自動重連，無需重發配對碼。僅限合成資料，配對後可讀寫全部測試房間。</p>",note,
                  button("invite","產生一次性配對碼"),"<h3>已配對裝置</h3>"]
         for device in devices.ids():
@@ -164,9 +164,9 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
 <style>body{{font:17px system-ui;margin:3em auto;padding:0 1em;max-width:34em;
 background:#f3f6f5;color:#143f41}}article{{background:white;padding:1.5em;border-radius:18px}}
 select{{max-width:100%;font:inherit;padding:.5em}}button{{font:inherit;padding:.6em;margin:.2em 0}}code{{overflow-wrap:anywhere;user-select:all}}p{{line-height:1.65;overflow-wrap:anywhere}}a{{color:#156461}}small{{color:#7e5028}}</style>
-<article><small>HA 商店安裝 · 0.8.0-dev.11</small><h1>ByMe Server</h1>
+<article><small>HA 商店安裝 · 0.8.0-dev.12</small><h1>ByMe Server</h1>
 <p>訊息服務　{chat}</p><p>MCP 授權端點（{len(active)} 戶）　{auth}</p>
-<h2>Mac 測試連線</h2>{controls(result)}
+<h2>手機與 Mac 連線</h2>{controls(result)}
 {cleanup_controls(files,cleanup_result)}
 <h2>加密副本</h2><p>{note}</p><p>移轉副本不派送訊息。</p>
 <p>版本更新　由 HA 應用程式商店管理</p><hr><p>{'已載入住戶副本至本機隔離路由；外部訊息派送及 Tunnel 尚未啟用。' if imported else '目前為隔離測試模式，尚未連接正式住戶、AI 或智慧家庭設備。'}</p>

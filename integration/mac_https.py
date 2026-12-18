@@ -24,6 +24,7 @@ class EndToEnd(TunnelTest):
                 if r.getheader("ByMe-Prior-Count"):
                     self.send_header("ByMe-Prior-Count",r.getheader("ByMe-Prior-Count"))
                     self.send_header("ByMe-Room-Count",r.getheader("ByMe-Room-Count"))
+                    self.send_header("ByMe-Directory",r.getheader("ByMe-Directory"))
                 self.end_headers()
                 self.wfile.write(r.read())
                 c.close()
@@ -47,6 +48,28 @@ class EndToEnd(TunnelTest):
             b.sync("group:room","二")
             self.assertEqual(a.sync("group:room"),["我 · 二"])
             self.assertEqual(b.sync("direct:a"),["我 · 一"])
+            # A phone and a desktop hold independent device credentials.
+            ticket=b.client.directory({"op":"invite"})["ticket"]
+            guest=b.client.directory({"op":"admit","ticket":ticket,
+                "card":{"ticket":ticket,"name":"小鹿","icon":"🦌"}})["room"]
+            a.sync("direct:a")
+            self.assertIn(guest,a.rooms)
+            members=["direct:a",guest]
+            group=b.client.directory({"op":"group","name":"手機建立","members":members})["room"]
+            b.sync("direct:a")
+            b.sync(group,"手機傳")
+            a.sync("direct:a")
+            self.assertEqual(a.groups[group],members)
+            self.assertEqual(a.sync(group,"電腦傳"),["我 · 手機傳","我 · 電腦傳"])
+            self.assertEqual(b.sync(group),["我 · 手機傳","我 · 電腦傳"])
+            desktop=a.new_group("電腦建立",members)
+            b.sync(group)
+            self.assertEqual(b.groups[desktop],members)
+            self.assertEqual(b.sync(desktop),[])
+            b.client.directory({"op":"unlink","room":guest})
+            self.assertEqual(a.sync(guest),[])
+            self.assertNotIn(guest,a.rooms)
+            self.assertEqual(a.groups[group],["direct:a"])
             b.clear()
             a.clear()
             a=Remote(self.home,keys)

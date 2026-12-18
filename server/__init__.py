@@ -1,6 +1,7 @@
 """Local protocol and restricted synthetic device API."""
 from pathlib import Path
 import hmac
+import hashlib
 import json
 import sqlite3
 from contextlib import closing
@@ -11,7 +12,7 @@ from .chat_content import text_only
 from .devices import Devices
 
 
-def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100):
+def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, directory=None):
     from .remote import allowed, test_host
     if tunnel_host:
         test_host({"mac_test_host":tunnel_host}, False)
@@ -25,6 +26,10 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100):
         db.execute("""CREATE TABLE IF NOT EXISTS messages(
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
             id TEXT UNIQUE NOT NULL, room TEXT NOT NULL, body TEXT NOT NULL)""")
+
+    if directory is None and persistent and isinstance(rooms,dict):
+        from .directory import Directory
+        directory = Directory(path,rooms)
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -41,6 +46,9 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100):
             if prior is not None:
                 self.send_header("ByMe-Prior-Count", str(prior))
                 self.send_header("ByMe-Room-Count", str(len(rooms)))
+                if directory:
+                    self.send_header("ByMe-Directory",hashlib.sha256(
+                        json.dumps(rooms,sort_keys=True).encode()).hexdigest()[:20])
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -49,16 +57,25 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100):
         def handle_messages(self):
             if tunnel_host and not allowed(self, tunnel_host):
                 return self.respond(404, {})
+            if self.command=="GET" and self.path=="/mobile":
+                self.send_response(308)
+                self.send_header("Location","/mobile/")
+                self.send_header("Content-Length","0")
+                self.end_headers()
+                return
             assets = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
                       "/style.css": ("style.css","text/css"), "/sw.js": ("sw.js","text/javascript"),
                       "/icon.svg": ("icon.svg", "image/svg+xml"),
                       "/manifest.webmanifest": ("manifest.webmanifest","application/manifest+json")}
-            if self.command == "GET" and self.path in assets:
-                name, mime = assets[self.path]
+            asset = self.path.removeprefix("/mobile") if self.path.startswith("/mobile/") else self.path
+            if self.command == "GET" and asset in assets:
+                name, mime = assets[asset]
                 data = (Path(__file__).parent / "web" / name).read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", mime + "; charset=utf-8")
                 self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+                self.send_header("Cache-Control","no-store")
+                self.send_header("X-Content-Type-Options","nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
@@ -85,6 +102,21 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100):
                 return self.respond(401, {})
             if self.command == "GET" and self.path == "/v1/rooms":
                 return self.respond(200, rooms if isinstance(rooms, dict) else {k:k for k in rooms})
+            if self.command=="POST" and self.path=="/v1/logout" and persistent:
+                devices.logout(token)
+                return self.respond(200,{"ok":True})
+            if self.path == "/v1/directory" and directory:
+                if self.command == "GET":
+                    return self.respond(200,directory.snapshot())
+                size=int(self.headers.get("Content-Length",0))
+                if not 0<size<=8192:
+                    return self.respond(413,{})
+                body=json.loads(self.rfile.read(size))
+                try:
+                    result=directory.change(body)
+                except ValueError as exc:
+                    return self.respond(400,{"error":str(exc) or "請檢查輸入內容。"})
+                return self.respond(200,result)
             url = urlsplit(self.path)
             if url.path != "/v1/messages":
                 return self.respond(404, {})
@@ -95,10 +127,15 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100):
                     if prefix != "after" or not cursor.isdecimal() or int(cursor) >= 2**63:
                         return self.respond(400, {})
                     db.execute("BEGIN")
-                    prior = db.execute("SELECT count(*) FROM messages WHERE seq<=?",(int(cursor),)).fetchone()[0]
-                    rows = db.execute("SELECT * FROM messages WHERE seq>? ORDER BY seq LIMIT 100",
+                    visible = "room NOT IN (SELECT room FROM removed_rooms)"
+                    prior = db.execute("SELECT count(*) FROM messages WHERE seq<=? AND "+visible,(int(cursor),)).fetchone()[0]
+                    rows = db.execute("SELECT * FROM messages WHERE seq>? AND "+visible+" ORDER BY seq LIMIT 100",
                                       (int(cursor),))
                     result = [dict(r) for r in rows]
+                    if directory and self.headers.get("X-ByMe-Client")=="mobile":
+                        for item in result:
+                            stamp=db.execute("SELECT at FROM message_times WHERE seq=?",(item["seq"],)).fetchone()
+                            item["at"]=stamp[0] if stamp else None
                     db.commit()
                     return self.respond(200, result, prior)
                 size = int(self.headers.get("Content-Length", "0"))
@@ -132,4 +169,6 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100):
 
         do_POST = do_GET
 
-    return ThreadingHTTPServer(("0.0.0.0", tunnel_port) if tunnel_host else ("127.0.0.1", 0), Handler)
+    listener = ThreadingHTTPServer(("0.0.0.0", tunnel_port) if tunnel_host else ("127.0.0.1", 0), Handler)
+    listener.directory = directory
+    return listener

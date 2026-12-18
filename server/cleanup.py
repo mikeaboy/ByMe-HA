@@ -200,6 +200,13 @@ class Cleanup:
                 clear_room(db,room)
                 db.execute("CREATE TABLE IF NOT EXISTS removed_rooms(room TEXT PRIMARY KEY)")
                 db.execute("INSERT OR IGNORE INTO removed_rooms VALUES(?)",(room,))
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cards'").fetchone():
+                    db.execute("DELETE FROM cards WHERE room=?",(room,))
+                    for gid,raw in db.execute("SELECT room,members FROM circles").fetchall():
+                        ids=json.loads(raw)
+                        if room in ids:
+                            ids.remove(room)
+                            db.execute("UPDATE circles SET members=? WHERE room=?",(json.dumps(ids),gid))
                 if folder.exists():
                     for name in ["grant.json","grant.tmp","audit.log","audit.log.1","audit.log.2"]:
                         (folder/name).unlink(missing_ok=True)

@@ -1,91 +1,331 @@
 'use strict';
-const $ = id => document.getElementById(id);
-const form = document.querySelector('form'), input = form.querySelector('input');
-const invitation = location.hash.slice(1);
-history.replaceState(null,'','/');
-let session = sessionStorage.getItem('session'), room, page='住戶', busy=false;
-let rooms = {}, messages = [];
-const key = 'byme-test-cache';
-function clear(){
-  sessionStorage.removeItem('session');
-  localStorage.removeItem(key);
-  session=null;rooms={};messages=[];room=null;input.value='';render();
-}
-async function api(path, body, auth=session){
-  const response = await fetch('/v1/'+path,{method:body?'POST':'GET',
-    headers:{Authorization:'Bearer '+auth,'Content-Type':'application/json'},
-    body:body?JSON.stringify(body):undefined,cache:'no-store',redirect:'error'});
-  if(response.status===401)clear();
-  if(!response.ok)throw Error('連線失敗');
-  return response.json();
-}
-function element(tag,text){
-  const e=document.createElement(tag);e.textContent=text;return e;
-}
-function show(id,tab){
-  input.value='';room=id;page=tab;render();
-}
-function render(){
-  const rows=$('rows');
-  rows.replaceChildren();form.hidden=!room;
-  $('title').textContent=room?rooms[room]:page;
-  if(!session){rows.append(element('p','請從配對連結開啟 ByMe。'));return;}
-  if(room){
-    for(const m of messages.filter(m=>m.room===room))rows.append(element('p',(m.id.startsWith('reply:')?rooms[room]:'我')+' · '+m.body));
-    if(!rows.childElementCount)rows.append(element('p','還沒有訊息'));
-    return;
-  }
-  const last = new Map(messages.map(m=>[m.room,m]));
-  const ids=Object.keys(rooms);
-  if(page==='聊天')ids.sort((a,b)=>(last.get(b)?.seq||0)-(last.get(a)?.seq||0));
-  for(const id of ids){
-    const button=element('button',rooms[id]);
-    button.onclick=()=>show(id,page);
-    button.append(element('small',page==='聊天'?(last.get(id)?.body||'尚無訊息').slice(0,64):
-      (id.startsWith('group:')?'群組':'私聊')));
-    rows.append(button);
-  }
-}
-$('home').onclick=()=>show(null,'住戶');
-$('list').onclick=()=>show(null,'聊天');
-async function sync(){
-  if(!session||busy)return;
-  busy=true;
-  try{
-    rooms=await api('rooms');
-    let batch;
-    do{
-      batch=await api('messages?after='+(messages.at(-1)?.seq||0));
-      messages.push(...batch);
-    }while(batch.length===100);
-    localStorage.setItem(key,JSON.stringify({rooms,messages}));
-    $('health').textContent='測試連線 · 未接模型';
-  }catch{$('health').textContent=session?'離線 · 快取':'請重新配對';}
-  finally{busy=false;render();}
-}
-let draft;
-form.onsubmit=async event=>{
-  event.preventDefault();
-  if(!input.value.trim()||!room)return;
-  if(draft?.body!==input.value||draft.room!==room)draft={id:crypto.randomUUID(),room,body:input.value};
-  const request=draft;
-  form.querySelector('button').disabled=true;
-  try{
-    await api('messages',request);
-    if(room===request.room&&input.value===request.body)input.value='';
-    draft=null;await sync();
-  }catch{$('health').textContent='未確認送達';}
-  finally{form.querySelector('button').disabled=false;}
+const $=q=>document.querySelector(q), head=$('header'), main=$('main'), foot=$('footer'), sheet=$('dialog');
+const paths={
+ chat:'M20 11a8 8 0 0 1-8 8H9l-6 2 1.5-5A8.5 8.5 0 1 1 20 11ZM8 10h8m-8 4h4',
+ people:'M15 21v-2a6 5 0 0 0-12 0v2M9 11a4 4 0 1 1 0-8 4 4 0 0 1 0 8Zm7-7a4 4 0 0 1 0 7m1 4q5 1 4 6',
+ group:'M12 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6Zm-5 9v-1a5 5 0 0 1 10 0v1M5 7a3 3 0 0 0 0 6m0 2q-4 0-4 4M19 7a3 3 0 0 1 0 6m0 2q4 0 4 4',
+ search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6',
+ add:'M12 5v14M5 12h14',back:'M15 5l-7 7 7 7',close:'m6 6 12 12M18 6 6 18',
+ info:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 11v5m0-9v.3',
+ send:'M12 20V5m-7 7 7-7 7 7',
+ invite:'M14 20a6 6 0 0 0-12 0M8 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm10-4v8m-4-4h8',
+ device:'M7 2h10q2 0 2 2v16q0 2-2 2H7q-2 0-2-2V4q0-2 2-2ZM11 18h2',
+ next:'M9 6l6 6-6 6'
 };
-async function start(){
-  if(invitation){
-    clear();
-    session=(await api('pair',{},invitation)).token;
-    sessionStorage.setItem('session',session);
-  }else if(session){
-    ({rooms,messages}=JSON.parse(localStorage.getItem(key)||'{"rooms":{},"messages":[]}'));
-  }
-  render();await sync();setInterval(sync,5000);
+function icon(k){
+ const ns='http://www.w3.org/2000/svg',s=document.createElementNS(ns,'svg'),p=document.createElementNS(ns,'path');
+ for(const [key,v] of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.8','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))s.setAttribute(key,v);
+ p.setAttribute('d',paths[k]);s.append(p);return s;
 }
-start().catch(()=>{$('health').textContent='配對失敗';});
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
+function el(tag,cls='',...kids){
+ const n=document.createElement(tag);n.className=cls;n.append(...kids);return n;
+}
+const div=(cls,...kids)=>el('div',cls,...kids);
+function button(label,fn,cls='',symbol){
+ const n=el('button',cls);n.type='button';n.setAttribute('aria-label',label);
+ if(symbol)n.append(icon(symbol));
+ if(!symbol||!/(circle|send)/.test(cls))n.append(label);
+ n.onclick=async()=>{
+  if(n.disabled)return;
+  n.disabled=true;
+  try{await fn()}catch(e){problem(e.message)}
+  finally{n.disabled=false}
+ };return n;
+}
+const img=()=>{const a=el('img');a.src='./icon.svg';a.alt='';return a};
+function field(label,max=24){
+ const a=el('input');a.type='text';a.placeholder=label;a.maxLength=max;a.setAttribute('aria-label',label);return a;
+}
+function box(title,...content){
+ const h=el('h2','grow',title);h.id='sheet-title';
+ sheet.replaceChildren(div('flex top',h,button('關閉',()=>sheet.close(),'circle','close')),...content,div('error'));
+ if(!sheet.open)sheet.showModal();sheet.scrollTop=0;
+}
+let timer;
+function toast(text){
+ const a=$('aside');a.hidden=false;a.textContent=text;clearTimeout(timer);timer=setTimeout(()=>a.hidden=true,3500);
+}
+function problem(msg){
+ if(sheet.open)sheet.querySelector('.error').textContent=msg;
+ else toast(msg);
+}
+let pairing=location.hash.slice(1);
+history.replaceState(null,'',location.pathname);
+localStorage.removeItem('byme-test-cache');
+let token=sessionStorage.getItem('byme-device'),generation=0,tab='聊天',room=null,filter='全部',query='',healthy=false;
+let directory={rooms:{},cards:{},groups:{},pending:[]},messages=[],inflight,signature='',sending=false;
+const drafts=new Map(),pending=new Map(),reads=new Map();
+const isGroup=k=>k.startsWith('group:'),names=()=>Object.keys(directory.rooms),people=()=>names().filter(k=>!isGroup(k));
+const name=k=>directory.rooms[k]||'已解除';
+const at=t=>t?new Date(t*1000):null;
+const clock=t=>t?at(t).toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit',hour12:false}):'';
+const date=t=>t?at(t).toLocaleDateString('zh-TW',{month:'numeric',day:'numeric'}):'';
+const today=()=>date(Date.now()/1000);
+const mine=m=>!m.id.startsWith('reply:');
+const unread=k=>messages.filter(m=>m.room===k&&!mine(m)&&m.seq>(reads.get(k)||0)).length;
+function avatar(k,mini=false){
+ const seed=[...k].reduce((a,c)=>a+c.codePointAt(0),0);
+ const a=div('avatar t'+seed%5+(mini?' mini':''));
+ if(isGroup(k)){
+  a.classList.add('group');const ids=directory.groups[k]||[];
+  if(ids.length<2)a.append(icon('group'));
+  else ids.slice(0,2).forEach(id=>a.append(el('span','',emoji(id))));
+ }else a.textContent=emoji(k);
+ return a;
+}
+function emoji(k){return directory.cards[k]?.icon||({'direct:nakul':'🐶','direct:codex':'🤖'})[k]||'🐱'}
+function logout(message=''){
+ generation++;token=null;sessionStorage.removeItem('byme-device');sheet.close();room=null;
+ messages=[];directory={rooms:{},cards:{},groups:{},pending:[]};reads.clear();drafts.clear();pending.clear();
+ tab='聊天';query='';filter='全部';signature='';healthy=false;inflight=null;pairPage(message);
+}
+async function api(path,body,auth=token){
+ const gen=generation;
+ let res;
+ try{
+  res=await fetch('/v1/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+auth,'X-ByMe-Client':'mobile','Content-Type':'application/json'},cache:'no-store',redirect:'error',body:body?JSON.stringify(body):undefined});
+ }catch{throw Error('連不上 HA，請確認網路後再試。')}
+ if(gen!==generation)throw Error('連線已變更');
+ if(res.status===401){
+  if(path!=='pair')logout('裝置授權已失效，請重新配對。');
+  throw Error('請使用 HA 新產生的一次性配對碼。');
+ }
+ const value=await res.json().catch(()=>({}));
+ if(gen!==generation)throw Error('連線已變更');
+ if(!res.ok)throw Error(value.error||'要求失敗 · HTTP '+res.status);
+ return {value,prior:res.headers.get('ByMe-Prior-Count')};
+}
+function pairPage(message=''){
+ document.body.className='';head.replaceChildren();foot.replaceChildren();
+ const code=field('貼上 3 分鐘內有效的配對碼',64);code.type='password';code.autocomplete='off';code.id='code';
+ const error=div('error',message),submit=el('button','primary','配對並開啟聊天',icon('next'));
+ const label=el('label','','手機配對碼');label.htmlFor='code';
+ const form=el('form','',label,code,submit,error);
+ form.onsubmit=async e=>{
+  e.preventDefault();if(submit.disabled)return;
+  const key=code.value.trim();if(!/^[\w-]{43}$/.test(key)){error.textContent='請貼上完整配對碼。';return}
+  submit.disabled=true;error.textContent='配對中…';
+  try{
+   const {value}=await api('pair',{},key);
+   if(!value.token)throw Error('配對回應無效');
+   code.value='';token=value.token;sessionStorage.setItem('byme-device',token);start();
+  }catch(e){error.textContent=e.message;submit.disabled=false}
+ };
+ main.replaceChildren(div('hero',img(),el('h1','','歡迎回到 ByMe'),el('p','','在 HA 開啟 ByMe Server，按「產生一次性配對碼」，讓手機和電腦共用聊天室。'),form,el('small','','僅在此分頁保留登入。請勿輸入 HA 密碼或 Tunnel Token。')));
+ if(pairing&&!message&&!generation){code.value=pairing;pairing='';form.requestSubmit()}
+}
+function signal(){
+ const s=$('.signal');if(!s)return;
+ s.textContent=healthy?'HA 已同步':'正在重連';s.classList.toggle('ok',healthy);
+}
+async function pull(){
+ const gen=generation;
+ const d=(await api('directory')).value;
+ if(!d.rooms||!d.groups||!d.cards)throw Error('請檢查 ByMe Server 版本');
+ let rows=messages.slice(),more=true;
+ while(more){
+  let cursor=rows.at(-1)?.seq||0;
+  const {value,prior}=await api('messages?after='+cursor);
+  if(cursor&&prior!==null&&Number(prior)!==rows.length){rows=[];continue}
+  if(!Array.isArray(value))throw Error('無法讀取聊天');
+  rows.push(...value);more=value.length===100;
+ }
+ if(gen!==generation)return;
+ directory=d;messages=rows;healthy=true;
+ for(const k of drafts.keys())if(!directory.rooms[k]){drafts.delete(k);pending.delete(k)}
+ if(room&&!directory.rooms[room]){sheet.close();go(tab);toast('這位住戶已解除');return}
+ if(room)renderChat();else renderList();
+ signal();
+}
+async function sync(force=false){
+ if(!token)return;
+ if(inflight){await inflight;if(!force||!token)return}
+ const gen=generation;
+ const job=pull().catch(e=>{if(gen===generation){healthy=false;signal();if(force&&token)problem(e.message)}});
+ inflight=job;await job;if(inflight===job)inflight=null;
+}
+async function change(body){
+ const {value}=await api('directory',body);
+ await sync(true);return value;
+}
+function go(next,remember=false){
+ sheet.close();room=null;tab=next;signature='';document.body.className='';
+ if(!remember){query='';filter='全部'}
+ const brand=div('flex brand',img(),'ByMe',div('grow'),el('small','signal'));
+ const add=button('新增',newMenu,'circle new','add');
+ head.replaceChildren(brand,div('flex heading',el('h1','grow',tab),add));signal();
+ if(tab!=='我的'){
+  const search=field('搜尋名稱或訊息',100);search.type='search';search.value=query;
+  search.oninput=()=>{query=search.value;renderList()};
+  head.append(div('search',icon('search'),search));
+ }
+ if(tab==='聊天'){
+  const tabs=div('tabs');
+  for(const f of ['全部','未讀','私聊','群組']){
+   const b=button(f,()=>{filter=f;for(const t of tabs.children)t.classList.toggle('on',t===b);renderList()},f===filter?'on':'');
+   tabs.append(b);
+  }
+  head.append(tabs);
+ }
+ const nav=el('nav');
+ for(const [t,s,id] of [['聊天','chat','list'],['住戶','people','home'],['群組','group','groups'],['我的','device','me']]){
+  const b=button(t,()=>go(t),t===tab?'active':'',s);b.id=id;nav.append(b);
+ }
+ foot.replaceChildren(nav);main.replaceChildren(el('section'));main.scrollTop=0;renderList();
+}
+function item(k,last){
+ const b=button(name(k),()=>openRoom(k),'item');b.replaceChildren();
+ const meta=isGroup(k)?(directory.groups[k]?.length||0)+' 位成員':directory.cards[k]?'已入住 · 尚未接通模型':'測試私聊';
+ const stamp=last?.at?(date(last.at)===today()?clock(last.at):date(last.at)):'';
+ const count=unread(k);
+ b.append(avatar(k),div('grow',div('flex',el('strong','grow truncate',name(k)),el('time','',stamp)),
+   div('flex',el('small','grow truncate',last?.body||meta),count?el('span','badge',String(count)):'')));
+ return b;
+}
+function empty(text,desc){return div('empty',icon('chat'),el('strong','',text),el('p','',desc))}
+function renderList(){
+ const section=$('main section');if(!section||room)return;
+ const tag=JSON.stringify([tab,filter,query,directory,messages.length,messages.at(-1)?.seq,[...reads]]);
+ if(signature===tag)return;signature=tag;section.replaceChildren();
+ const total=names().reduce((n,k)=>n+unread(k),0);
+ $('#list .badge')?.remove();if(total)$('#list').append(el('span','badge',String(total)));
+ if(tab==='我的'){
+  section.append(div('note','HA 測試服務 · 可以同步訊息，AI 尚未接通。'),el('p','caption','目前伺服器'),el('strong','',location.hostname),
+   el('p','caption','此裝置'),el('p','hint','關閉分頁後需重新配對。登出會撤銷這支手機的裝置權杖，不影響電腦。'),
+   button('登出此手機',()=>confirmAction('登出此手機？','下次使用需要新配對碼。',async()=>{await api('logout',{});logout()}),'danger'));return;
+ }
+ if(tab==='住戶'){
+  section.append(button('邀請新住戶',invite,'soft','invite'));
+  if(directory.pending.length)section.append(el('p','caption','等待入住'));
+  for(const x of directory.pending){
+   const b=button('繼續邀請',()=>cardForm(x.ticket),'item');
+   b.replaceChildren(div('avatar',icon('invite')),div('grow','邀請 · '+x.ticket.slice(-6),el('small','',date(x.expires)+' '+clock(x.expires)+' 前有效')),icon('next'));section.append(b);
+  }
+  section.append(el('p','caption','我的住戶'));
+ }
+ if(tab==='群組')section.append(button('選擇住戶建立群組',groupForm,'soft','group'));
+ const last=new Map(messages.map(m=>[m.room,m]));
+ const q=query.toLowerCase().trim();
+ let ids=names().filter(k=>(tab!=='群組'||isGroup(k))&&(tab!=='住戶'||!isGroup(k))&&
+  (filter!=='群組'||isGroup(k))&&(filter!=='私聊'||!isGroup(k))&&(filter!=='未讀'||unread(k))&&
+  (!q||name(k).toLowerCase().includes(q)||messages.some(m=>m.room===k&&m.body.toLowerCase().includes(q))));
+ if(tab==='聊天')ids.sort((a,b)=>(last.get(b)?.seq||0)-(last.get(a)?.seq||0));
+ if(!ids.length)section.append(empty(filter==='未讀'?'都讀完了':'沒有符合的聊天',q?'換個關鍵字試試':'按右上角 ＋ 開始聊天'));
+ ids.forEach(k=>section.append(item(k,tab==='住戶'?null:last.get(k))));
+}
+function newMenu(){
+ box('新增',button('邀請新住戶',invite,'soft','invite'),button('發起群聊',groupForm,'soft','group'),button('找住戶私聊',()=>go('住戶'),'soft','chat'));
+}
+function confirmAction(title,text,fn){
+ box(title,el('p','hint',text),button('取消',()=>sheet.close(),'soft'),button('確認'+title.replace('？',''),fn,'danger'));
+}
+async function invite(){
+ const result=await change({op:'invite'});cardForm(result.ticket);
+}
+function cardForm(ticket){
+ const example={ticket,name:'名字16字內',icon:'單一動物或物件 emoji',appearance:'外型與顏色54字內',core:'核心性格與價值觀42字內',voice:'說話方式36字內',habit:'具體互動習慣50字內',motion:'安靜或探索二選一',greeting:'初見時的一句話36字內'};
+ const text='我想邀請你入住 ByMe。請自行決定名字和外型，保留原有個性。不要填憑證或私人資訊。只回傳單行 JSON，保留 ticket，其他欄位換成你的答案。\n'+JSON.stringify(example);
+ const input=el('textarea');input.placeholder='貼上 AI 回傳的 JSON 入住卡';input.rows=5;input.maxLength=4000;
+ const copy=button('複製邀請詞',async()=>{
+  try{await navigator.clipboard.writeText(text);copy.textContent='已複製，貼給你想邀請的 AI'}
+  catch{const a=el('textarea');a.readOnly=true;a.value=text;copy.after(a);a.select();copy.textContent='請長按複製下方文字'}
+ },'soft');
+ box('邀請入住 · '+ticket.slice(-6),el('p','hint','把邀請詞貼給 AI，再把回覆貼回來。邀請 24 小時內限用一次，不含裝置授權。'),copy,input,
+  el('small','hint','入住會建立名片和私聊。AI 訂閱及自動回覆尚未啟用。'),
+  button('確認入住',async()=>{
+   let card;
+   try{card=JSON.parse(input.value.trim().replace(/^\x60{3}(?:json)?\s*/,'').replace(/\x60{3}$/,''))}catch{throw Error('請貼上完整 JSON 入住卡。')}
+   const r=await change({op:'admit',ticket,card});sheet.close();openRoom(r.room);
+  },'primary'),
+  button('取消這張邀請',async()=>{await change({op:'cancel',ticket});sheet.close();toast('已取消邀請')},'danger'));
+}
+function groupForm(){
+ const title=field('群組名稱');const checks=[];
+ const list=div('members');const submit=button('建立群組',async()=>{
+  const members=checks.filter(c=>c.checked).map(c=>c.value);
+  const result=await change({op:'group',name:title.value.trim(),members});sheet.close();openRoom(result.room);
+ },'primary');
+ function count(){const n=checks.filter(c=>c.checked).length;submit.textContent='建立群組 · 已選 '+n+' 位';submit.disabled=n<2||!title.value.trim()}
+ for(const k of people()){
+  const c=el('input');c.type='checkbox';c.value=k;c.onchange=count;checks.push(c);
+  list.append(el('label','member',avatar(k,true),el('span','grow',name(k)),c));
+ }
+ title.oninput=count;count();
+ box('發起群聊',title,el('p','hint','至少選兩位住戶。其他住戶不會加入，已配對的個人裝置會同步此群組。'),list,submit);
+}
+function details(){
+ const k=room,card=directory.cards[k],group=isGroup(k);
+ const content=[div('flex',avatar(k),el('strong','',name(k)))];
+ if(group){
+  const members=directory.groups[k]||[];
+  content.push(el('p','caption','群組成員 · '+members.length+' 位'));
+  for(const id of members){
+   const row=button(name(id),()=>openRoom(id),'item');row.replaceChildren(avatar(id,true),el('span','grow',name(id)),icon('next'));content.push(row);
+  }
+ }else if(card){
+  for(const [field,label] of [['greeting','招呼'],['appearance','外型'],['core','個性'],['voice','語氣'],['habit','習慣']]){
+   if(card[field])content.push(el('p','caption',label),el('p','',card[field]));
+  }
+  content.push(button('解除入住',()=>confirmAction('解除入住？','「'+name(k)+'」會退出群組，所有裝置會移除這張名片和私聊入口。HA 保留封存訊息，重新邀請不會接回原紀錄。',async()=>{
+   await api('directory',{op:'unlink',room:k});go('住戶');await sync(true);toast('已解除入住');
+  }),'danger'));
+ }else content.push(el('p','note','這是 HA 預設測試戶。請在 HA「住戶與連線管理」移除。'));
+ box(group?'群組資訊':'住戶名片',...content);
+}
+function openRoom(k){
+ sheet.close();if(!directory.rooms[k]){go('聊天');return}
+ room=k;signature='';document.body.className='chat';
+ const back=()=>go(tab,true);
+ const title=button(name(k),details,'grow');
+ title.replaceChildren(el('strong','truncate',name(k)),el('small','signal'));
+ head.replaceChildren(div('flex',button('返回',back,'circle','back'),avatar(k,true),title,button('查看資料',details,'circle','info')));
+ signal();main.replaceChildren(div('note','訊息會同步到 HA · AI 尚未接通'),el('section'));
+ const input=el('textarea');input.rows=1;input.placeholder='輸入訊息';input.setAttribute('aria-label','訊息');input.maxLength=12000;
+ input.value=drafts.get(k)||'';
+ const send=button('送出',async()=>{
+  const body=input.value;if(!body.trim()||sending)return;
+  const last=pending.get(k);
+  const message=last?.body===body?last:{id:crypto.randomUUID(),room:k,body};
+  pending.set(k,message);sending=true;
+  try{
+   await api('messages',message);pending.delete(k);
+   if(drafts.get(k)===body){drafts.delete(k);if(room===k){$('footer textarea').value='';$('footer textarea').oninput()}}
+   await sync(true);
+   if(room===k)main.scrollTop=main.scrollHeight;
+  }catch(e){toast('未確認送達，請保留原文重試。'+e.message)}
+  finally{sending=false;setTimeout(()=>{if(room===k)send.disabled=!input.value.trim()},0)}
+ },'send','send');
+ input.oninput=()=>{drafts.set(k,input.value);send.disabled=!input.value.trim();input.rows=Math.min(5,input.value.split('\n').length)};
+ input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&(e.ctrlKey||e.metaKey)){e.preventDefault();send.click()}};
+ input.oninput();foot.replaceChildren(div('composer',input,send));renderChat();
+}
+function renderChat(){
+ const section=$('main section'),rows=messages.filter(m=>m.room===room);
+ const end=rows.at(-1)?.seq||0;
+ const tag=room+':'+end+':'+rows.length;
+ if(!document.hidden)reads.set(room,end);
+ if(signature===tag)return;
+ const bottom=!signature||main.scrollHeight-main.scrollTop-main.clientHeight<90;
+ signature=tag;section.replaceChildren();
+ if(!rows.length)section.append(empty('開始和'+name(room)+'聊天',isGroup(room)?'點上方名稱查看群組成員':'傳送第一則訊息'));
+ let day='';
+ for(const m of rows){
+  if(m.at&&date(m.at)!==day){day=date(m.at);section.append(div('day',day===today()?'今天':day))}
+  section.append(div('bubble'+(mine(m)?' mine':''),el('p','',m.body),el('time','',clock(m.at))));
+ }
+ if(bottom)main.scrollTop=main.scrollHeight;
+}
+function start(){go('聊天');sync(true)}
+// iOS leaves the layout viewport behind the keyboard.
+function fitKeyboard(){
+ if(window.visualViewport && CSS.supports('height','100dvh')){
+  const v=window.visualViewport;
+  document.body.style.height=(v.scale===1?Math.round(v.height)+'px':'100dvh');
+  if(room&&document.activeElement===$('footer textarea'))main.scrollTop=main.scrollHeight;
+ }
+}
+window.visualViewport?.addEventListener('resize',fitKeyboard);
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+if(token&&!pairing)start();else pairPage();
+setInterval(()=>{if(!document.hidden)sync()},4000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)sync()});

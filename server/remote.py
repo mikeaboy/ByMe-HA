@@ -17,11 +17,11 @@ def allowed(request, host):
     if (request.headers.get_all("Host") != [host] or
             request.headers.get_all("X-Forwarded-Proto") != ["https"] or
             request.headers.get_all("Transfer-Encoding") or
-            request.headers.get_all("Origin")):
+            request.headers.get_all("Origin") not in (None, ["https://"+host])):
         return False
     if request.command == "GET":
-        return request.path == "/v1/rooms" or bool(re.fullmatch(r"/v1/messages\?after=[0-9]{1,19}",request.path))
+        return request.path in ("/mobile","/v1/rooms","/v1/directory","/mobile/","/mobile/app.js","/mobile/style.css","/mobile/icon.svg","/mobile/manifest.webmanifest") or bool(re.fullmatch(r"/v1/messages\?after=[0-9]{1,19}",request.path))
     lengths = request.headers.get_all("Content-Length", [])
-    return (request.command == "POST" and request.path in ("/v1/pair","/v1/messages")
+    return (request.command == "POST" and request.path in ("/v1/pair","/v1/messages","/v1/directory","/v1/logout")
             and len(lengths)==1 and lengths[0].isdecimal() and len(lengths[0])<=5
             and 0<int(lengths[0])<=65536 and request.headers.get_content_type()=="application/json")

@@ -50,6 +50,10 @@ class Devices:
             return db.execute("SELECT 1 FROM devices WHERE fingerprint=?",
                               (digest(token),)).fetchone() is not None
 
+    def logout(self, token):
+        with self.transaction() as db:
+            db.execute("DELETE FROM devices WHERE fingerprint=?", (digest(token),))
+
     def revoke(self, device):
         with self.transaction() as db:
             db.execute("DELETE FROM devices WHERE id=?", (device,))
