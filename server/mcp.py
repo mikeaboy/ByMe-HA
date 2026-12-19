@@ -460,10 +460,10 @@ import logging,logging.handlers
 
 CALLBACK="https://chatgpt.com/connector_platform_oauth_redirect"
 SCOPE="byme.chat"
-# Google Connected Apps production callback; the exact URI is bound to the client.
+# Google Connected Apps documented callback hosts; exact URIs are bound at registration.
 # https://developers.google.com/connected-apps/mcp/oauth
 GEMINI_CALLBACK=re.compile(
-    r"https://oauth-redirect\.googleusercontent\.com/(?:r|a)/[A-Za-z0-9_-][A-Za-z0-9._~-]{0,511}"
+    r"https://oauth-redirect(?:-sandbox|-test)?\.googleusercontent\.com/(?:r|a)/[A-Za-z0-9_-][A-Za-z0-9._~-]{0,511}"
 )
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
@@ -474,7 +474,7 @@ def fields(raw):
     return dict(pairs)
 
 class Guard:
-    """One local owner, one public OAuth client, one active grant."""
+    """One local owner and one active OAuth grant per resident."""
     def __init__(self,base,route,folder,prefix=""):
         self.base=base
         self.prefix=prefix
@@ -548,14 +548,47 @@ class Guard:
             return "byme-gemini-"+digest(self.resource+"\0"+redirect)[:32]
         raise ValueError()
 
+    def registration_client(self,uris):
+        if not isinstance(uris,list) or not 1<=len(uris)<=6:
+            raise ValueError()
+        if len(uris)==1:
+            return self.client_for_redirect(uris[0])
+        if (not self.prefix or not all(isinstance(uri,str) and GEMINI_CALLBACK.fullmatch(uri)
+                                       for uri in uris) or len(set(uris))!=len(uris)):
+            raise ValueError()
+        return "byme-gemini-multi-"+digest(self.resource+"\0"+"\0".join(sorted(uris)))[:32]
+
+    def remember_registration(self,client,uris):
+        if len(uris)==1:
+            return
+        with self.lock:
+            registrations=dict(self.grant.get("gemini_registrations",{}))
+            registrations.pop(client,None)
+            registrations[client]=sorted(digest(uri) for uri in uris)
+            if len(registrations)>32:
+                active=self.grant.get("client_id")
+                oldest=next(key for key in registrations if key!=active)
+                del registrations[oldest]
+            # Keep existing tokens independent. A first DCR has no active grant yet.
+            saved={"end":0,"r":"",**self.grant,"gemini_registrations":registrations}
+            if saved!=self.grant:self.save(saved)
+
+    def client_accepts_redirect(self,client,redirect):
+        if client.startswith("byme-gemini-multi-"):
+            if not self.prefix or not GEMINI_CALLBACK.fullmatch(redirect):return False
+            with self.lock:
+                return digest(redirect) in self.grant.get("gemini_registrations",{}).get(client,())
+        try:return client==self.client_for_redirect(redirect)
+        except ValueError:return False
+
     def active_for_other_client(self,client):
         return self.grant.get("end",0)>time.time() and self.grant.get("client_id",self.client)!=client
 
     def begin(self,p):
-        client=self.client_for_redirect(p["redirect_uri"])
+        client=p["client_id"]
         # When the Google client omits resource, this endpoint has one fixed audience.
         resource=p.get("resource",self.resource if client!=self.client else None)
-        if (p["client_id"]!=client or
+        if (not self.client_accepts_redirect(client,p["redirect_uri"]) or
             p["response_type"]!="code" or p["code_challenge_method"]!="S256" or
             not re.fullmatch("[A-Za-z0-9_-]{43}",p["code_challenge"]) or
             p.get("scope",SCOPE)!=SCOPE or resource!=self.resource or not p["state"]):
@@ -609,7 +642,8 @@ class Guard:
                 used=(used+[r])[-4096:]
             else:raise ValueError()
             a,r=secrets.token_urlsafe(32),secrets.token_urlsafe(32)
-            self.save(dict(a=digest(a),r=digest(r),until=now+3600,end=end,used=used,client_id=client))
+            self.save(dict(a=digest(a),r=digest(r),until=now+3600,end=end,used=used,client_id=client,
+                           gemini_registrations=self.grant.get("gemini_registrations",{})))
             return dict(access_token=a,refresh_token=r,token_type="Bearer",expires_in=3600,scope=SCOPE)
 
 def auth_reason(g,query):
@@ -617,8 +651,13 @@ def auth_reason(g,query):
         p=fields(query)
     except ValueError:return "AUTH_QUERY_FORMAT"
     redirect=p.get("redirect_uri",CALLBACK)
-    try:client=g.client_for_redirect(redirect)
-    except ValueError:client,redirect=g.client,CALLBACK
+    supplied=p.get("client_id","")
+    if supplied.startswith("byme-gemini-multi-"):
+        client=supplied
+        if not g.client_accepts_redirect(client,redirect):return "AUTH_REDIRECT_NOT_REGISTERED"
+    else:
+        try:client=g.client_for_redirect(redirect)
+        except ValueError:client,redirect=g.client,CALLBACK
     checks={"client_id":client,"redirect_uri":redirect,"response_type":"code",
             "code_challenge_method":"S256"}
     if client==g.client or "resource" in p:checks["resource"]=g.resource
@@ -653,7 +692,7 @@ def registration_redirect_detail(payload, independent):
            "oauth-redirect-test.googleusercontent.com":"google-test",
            "chatgpt.com":"chatgpt"}
     kinds=[]
-    for uri in uris[:3]:
+    for uri in uris[:6]:
         if not isinstance(uri,str):
             kinds.append("not-string")
             continue
@@ -766,10 +805,10 @@ class GateHTTP:
                 p=json.loads(raw)
                 reason="REGISTER_REDIRECT"
                 uris=p["redirect_uris"]
-                if not isinstance(uris,list) or len(uris)!=1:raise ValueError()
-                client=g.client_for_redirect(uris[0])
+                client=g.registration_client(uris)
                 reason="REGISTER_METHOD"
                 if p.get("token_endpoint_auth_method","none")!="none":raise ValueError()
+                g.remember_registration(client,uris)
                 diag("REGISTER_OK")
                 return self.response(201,dict(client_id=client,redirect_uris=uris,token_endpoint_auth_method="none",
                     grant_types=["authorization_code","refresh_token"],response_types=["code"],scope=SCOPE))

@@ -117,3 +117,44 @@ class GeminiOAuth(unittest.TestCase):
         for private in ("sensitive-marker", "opaque-secret", "private-marker",
                         "keep-me-out", "private-credential"):
             self.assertNotIn(private, log)
+
+    def test_gemini_six_redirects_are_bound_to_one_client_and_persist(self):
+        from contextlib import closing
+        from server.mcp import Guard
+
+        urls = [
+            f"https://oauth-redirect{suffix}.googleusercontent.com/{path}/synthetic-app"
+            for path in ("r", "a") for suffix in ("-sandbox", "-test", "")
+        ]
+        def register(current, redirects, expected=201):
+            _, body = self.peers.http(current.prefix+"/register", json.dumps({
+                "redirect_uris":redirects, "token_endpoint_auth_method":"none"
+            }), expected=expected)
+            return json.loads(body)
+        self.peers.authorize(DEMO[0].key)
+        register(self.nakul, urls, expected=400)
+        register(self.gemini, urls[:-1]+[urls[-1].replace(".com/", ".com.example/")], expected=400)
+        register(self.gemini, urls+[urls[0]], expected=400)
+        registered = register(self.gemini, urls)
+        self.assertEqual(registered["redirect_uris"], urls)
+        client = registered["client_id"]
+        self.assertEqual(register(self.gemini, list(reversed(urls)))["client_id"], client)
+        self.assertNotIn("synthetic-app", self.gemini.file.read_text())
+        self.authorize(self.gemini, client, urls[0]+"-not-registered", expected=400)
+        with closing(Guard(self.gemini.base, self.rpc.bindings[DEMO[1].key].route,
+                           self.gemini.file.parent, self.gemini.prefix)) as reloaded:
+            reloaded.begin(dict(client_id=client,redirect_uri=urls[1],response_type="code",
+                                code_challenge_method="S256",code_challenge=self.challenge,
+                                state="test",resource=reloaded.resource))
+
+        page, _ = self.authorize(self.gemini, client, urls[-1])
+        location = self.approve(self.gemini, page)
+        self.assertEqual(location.split("?")[0], urls[-1])
+        code = parse_qs(urlsplit(location).query)["code"][0]
+        self.token(self.gemini, expected=400, grant_type="authorization_code", client_id=client,
+                   code=code, redirect_uri=urls[0], code_verifier=self.verifier)
+        token = self.token(self.gemini, grant_type="authorization_code", client_id=client,
+                           code=code, redirect_uri=urls[-1], code_verifier=self.verifier)
+        self.peers.tokens[DEMO[1].key] = token["access_token"]
+        self.assertEqual(self.peers.call(DEMO[0].key, "ping", {})["result"], {})
+        self.peers.call(DEMO[0].key, "ping", {}, as_key=DEMO[1].key, expected=401)
