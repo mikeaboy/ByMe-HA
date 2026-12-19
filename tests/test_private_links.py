@@ -199,7 +199,8 @@ class PrivateLinks(unittest.TestCase):
                     self.assertEqual(header(follow_result)["owner_rules"],"自由接話")
                     follow_text=str(follow_result)
                     self.assertIn("resident",follow_text)
-                    self.assertIn("接續最新發言",follow_text)
+                    self.assertEqual(header(follow_result)["continuation_of"],next(x["seq"] for x in rows if "next answer" in x["body"]))
+                    self.assertIn("請接續 continuation_of",follow_text)
                     self.assertIn("next answer",follow_text)
                     self.assertNotIn("[[PASS]]",follow_text)
                     self.assertEqual(api("directory")["live"][group]["used"],2)
@@ -389,3 +390,42 @@ class ReplyBudget(unittest.TestCase):
             self.assertEqual(set(roster()["subscribed_at_send"]),{"蝦米","Nakul"})
             db.execute("DELETE FROM cards WHERE room='two'")
             self.assertNotIn("Nakul",str(roster()))
+
+    def test_long_round_and_rejoin(self):
+        import sqlite3
+        from contextlib import closing
+        from server import group_turns as turns
+        with closing(sqlite3.connect(":memory:")) as db,db:
+            turns.install(db)
+            turns.install(db)
+            db.executescript("""
+                CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT,room TEXT,body TEXT);
+                CREATE TABLE cards(room TEXT,name TEXT);
+                CREATE TABLE circles(room TEXT,name TEXT,members TEXT);
+                CREATE TABLE private_links(room TEXT,floor INTEGER);
+                INSERT INTO private_links VALUES('a',0),('b',0);
+                INSERT INTO cards VALUES('a','A'),('b','B');
+                INSERT INTO circles VALUES('group:g','G','["a","b"]');
+                INSERT INTO messages VALUES(1,'post','group:g','owner question');
+            """)
+            room="group:g"
+            turns.enqueue(db,room,1,{"a","b"})
+            def event(k):
+                return db.execute("SELECT event FROM group_turns WHERE member=?",(k,)).fetchone()[0]
+            self.assertTrue(turns.publish(db,"a",event("a"),"first"))
+            self.assertTrue(turns.publish(db,"b",event("b"),"anchor"))
+            mid=event("a")
+            for n in range(40):
+                seq=db.execute("INSERT INTO messages(room,body) VALUES(?,?)",(room,"x"*4900)).lastrowid
+                db.execute("INSERT INTO group_sources VALUES(?,1)",(seq,))
+                db.execute("INSERT INTO group_posts VALUES(?,?)",(seq,"B"))
+            text=turns.context(db,room,0,1,"A",mid)
+            self.assertLess(len(text),120000)
+            self.assertIn("owner question",text)
+            self.assertIn("anchor",text)
+            self.assertEqual(json.loads(text.splitlines()[1])["continuation_of"],3)
+            ids=[json.loads(line)[0] for line in text.splitlines()[2:]]
+            self.assertEqual(ids,sorted(ids))
+            db.execute("INSERT INTO join_points VALUES(?,?,?)",(room,"a",seq))
+            self.assertIsNone(turns.active_turn(db,"a",mid))
+            self.assertFalse(turns.publish(db,"a",mid,"stale"))
