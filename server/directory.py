@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
-from . import activity
+from . import activity, tasks
 
 
 class Directory:
@@ -35,6 +35,7 @@ class Directory:
                     DELETE FROM message_times WHERE seq=old.seq;
                 END;
             """)
+            tasks.install(db)
             for table in ("cards","circles"):
                 for key,name in db.execute("SELECT room,name FROM "+table+" WHERE room NOT IN (SELECT room FROM removed_rooms)"):
                     rooms[key]=name
@@ -81,11 +82,18 @@ class Directory:
                 return {"disconnected":True}
             if op=="unlink" and self.links and isinstance(body.get("room"),str):
                 self.links.disconnect(body["room"])
+            if op in ("task_create","task_approve") and (not self.links or self.links.presence().get(body.get("room") if isinstance(body.get("room"),str) else "")!="online"):
+                raise ValueError("住戶尚未待命，請先確認訂閱。")
             db.execute("BEGIN IMMEDIATE")
             now=int(time.time())
             db.execute("DELETE FROM invitations_mobile WHERE expires<=?",(now,))
             ticket=body.get("ticket")
-            if op=="mark_read":
+            if op in ("tasks","task_create","task_cancel","task_approve"):
+                room=body.get("room")
+                if not isinstance(room,str) or room not in self.rooms or not room.startswith("direct:"):
+                    raise ValueError("請選擇住戶的私聊。")
+                result=tasks.owner(db,body)
+            elif op=="mark_read":
                 room,seq=body.get("room"),body.get("seq")
                 if (not isinstance(room,str) or room not in self.rooms or type(seq) is not int or not 0<seq<2**63
                         or not db.execute("SELECT 1 FROM messages WHERE room=? AND seq=?",(room,seq)).fetchone()):
