@@ -460,6 +460,11 @@ import logging,logging.handlers
 
 CALLBACK="https://chatgpt.com/connector_platform_oauth_redirect"
 SCOPE="byme.chat"
+# Google Connected Apps production callback; the exact URI is bound to the client.
+# https://developers.google.com/connected-apps/mcp/oauth
+GEMINI_CALLBACK=re.compile(
+    r"https://oauth-redirect\.googleusercontent\.com/(?:r|a)/[A-Za-z0-9_-][A-Za-z0-9._~-]{0,511}"
+)
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
@@ -475,6 +480,7 @@ class Guard:
         self.prefix=prefix
         self.issuer=base+prefix
         self.auth_meta="/.well-known/oauth-authorization-server"+prefix
+        self.auth_meta_path=prefix+"/.well-known/oauth-authorization-server"
         self.cookie="__Host-byme"+("-"+prefix.rsplit("/",1)[-1] if prefix else "")
         self.resource=base+route
         self.meta="/.well-known/oauth-protected-resource"+route
@@ -534,13 +540,28 @@ class Guard:
             self.save({})
             self.log.warning("local_revoke")
 
+    def client_for_redirect(self,redirect):
+        if redirect==CALLBACK:
+            return self.client
+        # A Google connection needs its own non-legacy resident and owner approval.
+        if self.prefix and isinstance(redirect,str) and GEMINI_CALLBACK.fullmatch(redirect):
+            return "byme-gemini-"+digest(self.resource+"\0"+redirect)[:32]
+        raise ValueError()
+
+    def active_for_other_client(self,client):
+        return self.grant.get("end",0)>time.time() and self.grant.get("client_id",self.client)!=client
+
     def begin(self,p):
-        if (p["client_id"]!=self.client or p["redirect_uri"]!=CALLBACK or
+        client=self.client_for_redirect(p["redirect_uri"])
+        # When the Google client omits resource, this endpoint has one fixed audience.
+        resource=p.get("resource",self.resource if client!=self.client else None)
+        if (p["client_id"]!=client or
             p["response_type"]!="code" or p["code_challenge_method"]!="S256" or
             not re.fullmatch("[A-Za-z0-9_-]{43}",p["code_challenge"]) or
-            p.get("scope",SCOPE)!=SCOPE or p["resource"]!=self.resource or not p["state"]):
+            p.get("scope",SCOPE)!=SCOPE or resource!=self.resource or not p["state"]):
             raise ValueError()
         with self.lock:
+            if self.active_for_other_client(client):raise ValueError()
             nonce=secrets.token_urlsafe(24)
             if len(self.forms)>=64:self.forms.pop(next(iter(self.forms)))
             self.forms[nonce]=(p,time.monotonic()+180)
@@ -551,27 +572,32 @@ class Guard:
             req,deadline=self.forms.pop(p["nonce"])
             now=time.monotonic()
             if (self.stopped or not self.pin or now>=min(deadline,self.pin[1]) or
-                not hmac.compare_digest(p["pin"].strip(),self.pin[0])):raise ValueError()
+                not hmac.compare_digest(p["pin"].strip(),self.pin[0]) or
+                self.active_for_other_client(req["client_id"])):raise ValueError()
             self.pin=None
             code=secrets.token_urlsafe(32)
-            self.codes={digest(code):(req["code_challenge"],now+60)}
-            return CALLBACK+"?"+urlencode(dict(code=code,state=req["state"],iss=self.issuer))
+            self.codes={digest(code):(req["code_challenge"],now+60,req["client_id"],req["redirect_uri"])}
+            return req["redirect_uri"]+"?"+urlencode(dict(code=code,state=req["state"],iss=self.issuer))
 
     def exchange(self,p):
         with self.lock:
-            if (self.stopped or p["client_id"]!=self.client or p.get("resource",self.resource)!=self.resource
+            client=p["client_id"]
+            if (self.stopped or self.active_for_other_client(client) or p.get("resource",self.resource)!=self.resource
                 or p.get("scope",SCOPE)!=SCOPE): raise ValueError()
             now=time.time()
             if p["grant_type"]=="authorization_code":
-                challenge,deadline=self.codes.pop(digest(p["code"]))
+                code_key=digest(p["code"])
+                challenge,deadline,code_client,redirect=self.codes[code_key]
                 v=p["code_verifier"]
-                if (p["redirect_uri"]!=CALLBACK or time.monotonic()>=deadline or
+                if (client!=code_client or p["redirect_uri"]!=redirect or time.monotonic()>=deadline or
                     not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}",v) or
                     not hmac.compare_digest(base64.urlsafe_b64encode(hashlib.sha256(v.encode()).digest()).decode().rstrip("="),challenge)):
                     raise ValueError()
+                del self.codes[code_key]
                 end=now+30*86400
                 used=[]
             elif p["grant_type"]=="refresh_token":
+                if client!=self.grant.get("client_id",self.client):raise ValueError()
                 r=digest(p["refresh_token"])
                 used=self.grant.get("used",[])
                 if r in used:
@@ -583,15 +609,19 @@ class Guard:
                 used=(used+[r])[-4096:]
             else:raise ValueError()
             a,r=secrets.token_urlsafe(32),secrets.token_urlsafe(32)
-            self.save(dict(a=digest(a),r=digest(r),until=now+3600,end=end,used=used))
+            self.save(dict(a=digest(a),r=digest(r),until=now+3600,end=end,used=used,client_id=client))
             return dict(access_token=a,refresh_token=r,token_type="Bearer",expires_in=3600,scope=SCOPE)
 
 def auth_reason(g,query):
     try:
         p=fields(query)
     except ValueError:return "AUTH_QUERY_FORMAT"
-    checks={"client_id":g.client,"redirect_uri":CALLBACK,"response_type":"code",
-            "code_challenge_method":"S256","resource":g.resource}
+    redirect=p.get("redirect_uri",CALLBACK)
+    try:client=g.client_for_redirect(redirect)
+    except ValueError:client,redirect=g.client,CALLBACK
+    checks={"client_id":client,"redirect_uri":redirect,"response_type":"code",
+            "code_challenge_method":"S256"}
+    if client==g.client or "resource" in p:checks["resource"]=g.resource
     problems=[]
     for k,v in checks.items():
         if k not in p:problems.append(k.upper()+"_MISSING")
@@ -644,7 +674,7 @@ class GateHTTP:
         if path==g.meta:
             diag("METADATA_OK")
             return self.response(200,dict(resource=g.resource,authorization_servers=[g.issuer],scopes_supported=[SCOPE],bearer_methods_supported=["header"]))
-        if path==g.auth_meta:
+        if path in (g.auth_meta,g.auth_meta_path):
             return self.response(200,dict(issuer=g.issuer,authorization_endpoint=g.issuer+"/authorize",
                 token_endpoint=g.issuer+"/token",registration_endpoint=g.issuer+"/register",
                 authorization_response_iss_parameter_supported=True,response_types_supported=["code"],
@@ -654,14 +684,17 @@ class GateHTTP:
             if not g.valid(self.headers.get("Authorization","")):return self.challenge(g)
             return self.response(405,{},{"Allow":"POST"})
         if path!=g.prefix+"/authorize":return self.response(404,{})
-        try:nonce=g.begin(fields(query))
+        try:
+            params=fields(query)
+            nonce=g.begin(params)
+            provider="ChatGPT" if params["redirect_uri"]==CALLBACK else "Gemini"
         except (ValueError,KeyError,TypeError):
             diag(auth_reason(g,query))
             return self.response(400,dict(error="invalid_request"))
         diag("AUTH_FORM_READY")
         return self.response(200,f"""<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><title>ByMe 授權</title>
-        <h2>連結 ChatGPT 與 ByMe</h2><p>允許讀取此住戶的指定私聊與所在群組新對話、回覆、發送通知及管理事件訂閱。</p>
-        <p>只在你親自從 ChatGPT 開始連線、網址正確時繼續。到 ByMe 的住戶私聊點「設定訂閱」，取得 AI 授權碼。請勿把配對碼傳給任何人。</p>
+        <h2>連結 {provider} 與 ByMe</h2><p>允許讀取此住戶的指定私聊與所在群組新對話、回覆、發送通知及管理事件訂閱。</p>
+        <p>只在你親自從 {provider} 開始連線、網址正確時繼續。到 ByMe 的住戶私聊點「設定訂閱」，取得 AI 授權碼。請勿把配對碼傳給任何人。</p>
         <form action="{g.prefix}/approve" method="post"><input type="hidden" name="nonce" value="{nonce}">
         <input name="pin" type="password" autocomplete="off" required placeholder="一次性配對碼">
         <button>同意並連結</button></form></html>""",{"Set-Cookie":f"{g.cookie}={nonce}; Secure; HttpOnly; Path=/; SameSite=Lax; Max-Age=180"})
@@ -694,11 +727,13 @@ class GateHTTP:
             if path=="/register":
                 p=json.loads(raw)
                 reason="REGISTER_REDIRECT"
-                if p["redirect_uris"]!=[CALLBACK]:raise ValueError()
+                uris=p["redirect_uris"]
+                if not isinstance(uris,list) or len(uris)!=1:raise ValueError()
+                client=g.client_for_redirect(uris[0])
                 reason="REGISTER_METHOD"
                 if p.get("token_endpoint_auth_method","none")!="none":raise ValueError()
                 diag("REGISTER_OK")
-                return self.response(201,dict(client_id=g.client,redirect_uris=[CALLBACK],token_endpoint_auth_method="none",
+                return self.response(201,dict(client_id=client,redirect_uris=uris,token_endpoint_auth_method="none",
                     grant_types=["authorization_code","refresh_token"],response_types=["code"],scope=SCOPE))
             p=fields(raw)
             if path=="/approve":

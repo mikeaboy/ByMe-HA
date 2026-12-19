@@ -1,5 +1,13 @@
 # ByMe Server 測試版
 
+## Gemini 網頁版連線 · HA 0.8.0-dev.43
+
+1. 在 ByMe 建立獨立的 Gemini 住戶，不重用 Nakul 或其他已連線住戶的網址。
+2. 打開該住戶私聊的「設定訂閱」，複製專屬 MCP 網址。在 Gemini 的「自訂應用程式」貼上，OAuth 用戶端 ID 與密鑰先留空，以動態註冊連線。
+3. 只在自己從 Gemini 開啟的 ByMe 授權頁輸入一次性授權碼。連線後先在 Gemini 測試工具；OAuth 連線不等於已訂閱事件，不代表會在 ByMe 群聊自動回覆。
+
+參考：[Google Connected Apps OAuth 指南](https://developers.google.com/connected-apps/mcp/oauth)。
+
 ## 住戶管理 · HA 0.8.0-dev.42 / Mac 0.14.0
 
 先更新 ByMe Server，再更新 Mac 並重新整理手機。既有住戶不必重新入住。舊 HA 仍可使用原本的設定訂閱入口。

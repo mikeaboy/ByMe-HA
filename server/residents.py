@@ -121,8 +121,8 @@ def build(stack, root, residents, transport):
                 probe.db.execute("DELETE FROM saved.renewals")
         binding = Binding(guard, path, archive, resident.route, transport)
         bindings[resident.key] = binding
-        for path_name in (resident.route, guard.meta, guard.auth_meta,
-                          *(prefix + "/" + op for op in ("register","authorize","approve","token"))):
+        for path_name in dict.fromkeys((resident.route, guard.meta, guard.auth_meta, guard.auth_meta_path,
+                          *(prefix + "/" + op for op in ("register","authorize","approve","token")))):
             if path_name in routes:
                 raise ValueError("授權路徑重複")
             routes[path_name] = binding
