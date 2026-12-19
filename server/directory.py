@@ -97,9 +97,7 @@ class Directory:
                 room=body.get("room")
                 if not isinstance(room,str) or room not in self.rooms or not room.startswith("group:"):
                     raise ValueError("請選擇群組。")
-                value=body.get("rules")
-                if not isinstance(value,str) or len(value)>1000:raise ValueError("群規上限 1000 字。")
-                value="\n".join(clean(line,1000,True) for line in value.split("\n")).strip()
+                value=clean_rules(body.get("rules"))
                 old=db.execute("SELECT rules FROM group_rules WHERE room=?",(room,)).fetchone()
                 previous=old[0] if old else ""
                 if previous!=body.get("previous"):raise ValueError("群規已有變動，請重新開啟再確認。")
@@ -174,7 +172,8 @@ class Directory:
                             db.execute("UPDATE discussions SET participants=? WHERE room=?",(json.dumps(peers),room))
                 db.execute("UPDATE circles SET members=? WHERE room=?",(json.dumps(ids),room))
                 result={"ok":True}
-            elif op=="group":
+            elif op in ("group","group_with_rules"):
+                rules=clean_rules(body.get("rules",""))
                 members=body.get("members")
                 if not isinstance(members,list) or not 1<=len(members)<=64 or not all(
                         isinstance(k,str) and k.startswith("direct:") and k in self.rooms for k in members
@@ -185,6 +184,9 @@ class Directory:
                 room="group:"+secrets.token_hex(12)
                 db.execute("INSERT INTO circles VALUES(?,?,?)",(room,name,json.dumps(members)))
                 self.group_notice(db,room,"你建立群組並邀請了"+"、".join(self.rooms[k] for k in members))
+                if rules:
+                    db.execute("INSERT INTO group_rules VALUES(?,?)",(room,rules))
+                    self.group_notice(db,room,"屋主已設定群規："+rules)
                 result={"room":room,"name":name}
             elif op=="unlink":
                 room=body.get("room")
@@ -214,6 +216,11 @@ class Directory:
             raise ValueError("房間數量已達上限。")
         if any(v.casefold()==name.casefold() for v in self.rooms.values()):
             raise ValueError("名稱已使用，請換一個名字。")
+
+
+def clean_rules(value):
+    if not isinstance(value,str) or len(value)>1000:raise ValueError("群規上限 1000 字。")
+    return "\n".join(clean(line,1000,True) for line in value.split("\n")).strip()
 
 
 def clean(value,limit,optional=False):

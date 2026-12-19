@@ -425,10 +425,10 @@ function cardForm(ticket){
   button('取消這張邀請',async()=>{await change({op:'cancel',ticket});closeSheet();toast('已取消邀請')},'danger'));
 }
 function groupForm(){
- const title=field('群組名稱');const checks=[];
+ const area=ruleArea();const title=field('群組名稱');const checks=[];
  const list=div('members');const submit=button('建立群組',async()=>{
   const members=checks.filter(c=>c.checked).map(c=>c.value);
-  const result=await change({op:'group',name:title.value.trim(),members});sheet.close();openRoom(result.room);
+  const result=await change({op:area.value.trim()?'group_with_rules':'group',name:title.value.trim(),members,rules:area.value.trim()});sheet.close();openRoom(result.room);
  },'primary');
  function count(){const n=checks.filter(c=>c.checked).length;submit.textContent='建立群組 · 已選 '+n+' 位';submit.disabled=n<1||!title.value.trim()}
  for(const k of people()){
@@ -436,7 +436,7 @@ function groupForm(){
   list.append(el('label','member',avatar(k,true),el('span','grow',name(k)),c));
  }
  title.oninput=count;count();
- box('發起群聊',title,el('p','hint','至少選一位住戶。其他住戶不會加入，已配對的個人裝置會同步此群組。'),list,submit);
+ box('發起群聊',title,el('p','caption','群規 · 選填，之後可修改'),area,el('p','hint','至少選一位住戶。其他住戶不會加入，已配對的個人裝置會同步此群組。'),list,submit);
 }
 async function journal(){
  const k=room,origin=pages[position];
@@ -450,21 +450,21 @@ async function journal(){
  if(!value.events.length)list.append(el('p','hint','尚無活動紀錄'));
  box(name(k)+' · 活動紀錄',list);
 }
-function rulesForm(k,proposal,done){
- const previous=directory.rules?.[k]||'';
- const area=el('textarea');area.rows=6;area.maxLength=1000;area.value=proposal??previous;
- area.placeholder='例如：每輪都接話，延續最新發言。';
- box(name(k)+' · 群規',el('p','hint','只套用於本群。可輸入 /群規 查看，清空後儲存即可取消。修改會留在群內紀錄。'),
- area,button('確認儲存',async()=>{
-  await change({op:'group_rules',room:k,previous,rules:area.value.trim()});
-  if(done)done();closeSheet();toast('已儲存群規');
- },'primary'),button('清空內容',()=>{area.value='';area.focus()},'soft'));
+function ruleArea(value=''){
+ const area=el('textarea');area.rows=4;area.maxLength=1000;area.value=value;
+ area.setAttribute('aria-label','群規');area.placeholder='例如：每輪都接話，延續最新發言。';
+ return area;
 }
 function details(){
  const k=room,card=directory.cards[k],group=isGroup(k);
  const content=[div('flex',avatar(k),el('strong','',name(k))),directory.cards[k]?presence(k):el('p','hint',residentState(k))];
  if(group){
-  content.push(button('群規',()=>rulesForm(k),'soft'));
+  const previous=directory.rules?.[k]||'',area=ruleArea(previous);
+  content.push(el('p','caption','群規'),el('p','hint','僅套用本群。清空後儲存即可取消，異動會留在群內紀錄。'),area,
+   div('flex',button('清空',()=>{area.value='';area.focus()},'soft'),button('儲存群規',async()=>{
+    await change({op:'group_rules',room:k,previous,rules:area.value.trim()});
+    closeSheet();toast('已儲存群規');
+   },'primary')));
   const limit=field('留空使用線上人數 × 5',4);
   limit.inputMode='numeric';limit.value=directory.live?.[k]?.limit??'';
   content.push(el('p','caption','全群 AI 回覆上限'),el('p','hint','你每次發言都會重新計算。留空自動計算，填 0 暫停。'),limit,
@@ -560,11 +560,6 @@ function openRoom(k,restoring=false){
   const text=input.value,file=files.get(k);
   if((!text.trim()&&!file)||sending)return;
   if(text.includes('\x1e'))return toast('請移除無法傳送的控制字元');
-  if(isGroup(k)&&!file&&/^\/群規(?:\s|$)/.test(text.trim())){
-   rulesForm(k,text.trim().slice(3).trim()||undefined,()=>{
-    if(drafts.get(k)===text){drafts.delete(k);input.value='';input.oninput()}
-   });return;
-  }
   const body=file?(text.trim()?text:file.data.startsWith('!')?'📎 '+file.name:'📷 圖片')+'\x1e'+file.data:text;
   const last=pending.get(k);
   const message=last?.body===body?last:{id:crypto.randomUUID(),room:k,body};

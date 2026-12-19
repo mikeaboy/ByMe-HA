@@ -74,6 +74,15 @@ class Phone(test_remote.TunnelTest):
         self.assertEqual(result["groups"][g],[b])
         self.assertNotIn(a,Directory(self.home/"messages.sqlite",{}).snapshot()["rooms"])
 
+    def test_rules_at_creation(self):
+        self.pair_phone()
+        params=dict(name="主題",members=["direct:a"])
+        self.op("group_with_rules",400,**params,rules="x"*1001)
+        k=self.op("group_with_rules",**params,rules="先聽\n再說")["room"]
+        self.assertEqual(self.request("directory")["rules"][k],"先聽\n再說")
+        self.op("group_rules",room=k,previous="先聽\n再說",rules="新規")
+        self.assertEqual(self.request("directory")["rules"][k],"新規")
+
     def test_owner_rules(self):
         self.pair_phone()
         room="group:room"
