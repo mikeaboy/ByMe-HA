@@ -158,3 +158,24 @@ class GeminiOAuth(unittest.TestCase):
         self.peers.tokens[DEMO[1].key] = token["access_token"]
         self.assertEqual(self.peers.call(DEMO[0].key, "ping", {})["result"], {})
         self.peers.call(DEMO[0].key, "ping", {}, as_key=DEMO[1].key, expected=401)
+
+    def test_consent_csp_allows_only_the_validated_gemini_origin(self):
+        sandbox = "https://oauth-redirect-sandbox.googleusercontent.com/r/synthetic"
+        urls = [GOOGLE, sandbox]
+        _, body = self.peers.http(self.gemini.prefix+"/register", json.dumps({
+            "redirect_uris":urls, "token_endpoint_auth_method":"none"
+        }), expected=201)
+        client = json.loads(body)["client_id"]
+        legacy, _ = self.authorize(self.nakul, self.nakul.client, CALLBACK)
+        self.assertEqual(legacy.getheader("Content-Security-Policy"),
+                         "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; "
+                         "form-action 'self' https://chatgpt.com")
+        for selected, other in ((GOOGLE, sandbox), (sandbox, GOOGLE)):
+            page, _ = self.authorize(self.gemini, client, selected)
+            csp = page.getheader("Content-Security-Policy")
+            origin = selected.split("/r/")[0]
+            self.assertEqual(csp, "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; "
+                             "form-action 'self' "+origin)
+            self.assertNotIn(other.split("/r/")[0], csp)
+        denied, _ = self.authorize(self.gemini, client, GOOGLE+"-unregistered", expected=400)
+        self.assertNotIn("googleusercontent.com", denied.getheader("Content-Security-Policy"))

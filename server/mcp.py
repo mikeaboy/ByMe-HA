@@ -721,7 +721,7 @@ class GateHTTP:
     def setup(self):
         self.request.settimeout(10)
         super().setup()
-    def response(self,status,obj,headers=None):
+    def response(self,status,obj,headers=None,*,consent_redirect=None):
         html=isinstance(obj,str)
         raw=(obj if html else json.dumps(obj)).encode()
         self.send_response(status)
@@ -729,7 +729,13 @@ class GateHTTP:
         self.send_header("Cache-Control","no-store")
         self.send_header("Referrer-Policy","strict-origin" if html and status==200 else "no-referrer")
         self.send_header("X-Content-Type-Options","nosniff")
-        self.send_header("Content-Security-Policy","default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://chatgpt.com")
+        form_origin="https://chatgpt.com"
+        # Chromium applies form-action to the redirect following a submitted form.
+        # Only the validated provider for this particular consent form is trusted.
+        if html and status==200 and consent_redirect and GEMINI_CALLBACK.fullmatch(consent_redirect):
+            form_origin="https://"+urlsplit(consent_redirect).hostname
+        self.send_header("Content-Security-Policy",
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+form_origin)
         for k,v in (headers or {}).items():self.send_header(k,v)
         self.send_header("Content-Length",str(len(raw)))
         self.end_headers()
@@ -774,7 +780,9 @@ class GateHTTP:
         <p>只在你親自從 {provider} 開始連線、網址正確時繼續。到 ByMe 的住戶私聊點「設定訂閱」，取得 AI 授權碼。請勿把配對碼傳給任何人。</p>
         <form action="{g.prefix}/approve" method="post"><input type="hidden" name="nonce" value="{nonce}">
         <input name="pin" type="password" autocomplete="off" required placeholder="一次性配對碼">
-        <button>同意並連結</button></form></html>""",{"Set-Cookie":f"{g.cookie}={nonce}; Secure; HttpOnly; Path=/; SameSite=Lax; Max-Age=180"})
+        <button>同意並連結</button></form></html>""",
+            {"Set-Cookie":f"{g.cookie}={nonce}; Secure; HttpOnly; Path=/; SameSite=Lax; Max-Age=180"},
+            consent_redirect=params["redirect_uri"])
 
     def do_POST(self):
         if not self.loopback_valid():return self.response(403,{})
