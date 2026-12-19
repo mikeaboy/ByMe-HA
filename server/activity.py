@@ -6,6 +6,8 @@ import re
 import sqlite3
 import time
 
+GROUP_TIMEOUT_SECONDS = 5 * 60
+
 PHASES={"started":"開始工作","progress":"處理中","finished":"已完成"}
 EVENTS={"group_retry":"群聊逾時，單獨重試一次","verified":"訂閱成功","renewed":"訂閱續期","unsubscribed":"取消訂閱",
         "verification_failed":"訂閱驗證失敗","created_chat":"準備派送私訊","created_group":"群聊通知","group_timeout":"群聊回覆逾時","group_unread":"群聊未讀取（逾時）","group_no_reply":"群聊已讀未回覆（逾時）","group_failed":"群聊派送失敗","read":"已讀取",
@@ -88,7 +90,7 @@ def current(link, now, event=None):
             label="已完成" if phase=="finished" else "處理中"
     if stamp and now-stamp>=30 and label.startswith("群聊"):
         return dict(label="待命中",at=None)
-    if stamp and now-stamp>=90 and label in ("等待讀取","處理中","派送中","已讀取"):
+    if stamp and now-stamp>=(GROUP_TIMEOUT_SECONDS if focused else 90) and label in ("等待讀取","處理中","派送中","已讀取"):
         label="暫無新進度"
     return dict(label=label,at=stamp or None)
 

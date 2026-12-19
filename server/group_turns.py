@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import sqlite3
 import time
 
+from .activity import GROUP_TIMEOUT_SECONDS
 from . import mcp, chat_content as media
 from .directory import settings, SCHEMA
 
@@ -243,7 +244,7 @@ def advance(links,job):
                         with closing(sqlite3.connect(link.path)) as src:
                             first=src.execute("SELECT at FROM trace WHERE ref=? AND op='read' ORDER BY rowid LIMIT 1",(mid,)).fetchone()
                         if first:
-                            until=datetime.fromisoformat(first[0].replace("Z","+00:00")).timestamp()+90
+                            until=datetime.fromisoformat(first[0].replace("Z","+00:00")).timestamp()+GROUP_TIMEOUT_SECONDS
                             if until>deadline and time.time()<until:
                                 with db:
                                     db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(until,mid))
@@ -265,11 +266,11 @@ def advance(links,job):
                 return
             body=context(db,room,floor,seq,actor,mid)
             with db:
-                if not db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(time.time()+90,mid)).rowcount:return
+                if not db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(time.time()+GROUP_TIMEOUT_SECONDS,mid)).rowcount:return
             result=mcp.send(link.path,body,link.transport,kind="group",archive=link.archive,room_id=mid)
             if result=="事件已送達":
                 with db:
-                    db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(time.time()+90,mid))
+                    db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(time.time()+GROUP_TIMEOUT_SECONDS,mid))
             else:
                 log_failure(link,"group_failed",mid)
                 done("派送失敗")
