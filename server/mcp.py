@@ -363,6 +363,7 @@ class Probe:
                             raise ValueError("limit")
                         q("INSERT INTO saved.notices(id,at,body) VALUES(?,?,?)",(ref,now,notice))
                         q("INSERT INTO inbox VALUES(?,?,?)",(ref,"notice",notice))
+                        if attachment:self.log("file_sent" if media.named(media.split(attachment)[1]) else "image_sent",ref)
                         self.log("notice",ref)
                     self.db.commit()
                 except Exception as exc:
@@ -411,6 +412,7 @@ class Probe:
                             q("INSERT INTO saved.direct VALUES(?,?,?,?,0)",(mid,"in",time.time(),reply))
                         if row[2]!="echo" and not shared:
                             q("INSERT INTO inbox VALUES(?,?,?)",(mid,row[2],reply))
+                        if attachment:self.log("file_sent" if media.named(media.split(attachment)[1]) else "image_sent",mid)
                         self.log("group_pass" if shared and reply.strip()=="[[PASS]]" else "matched" if row[2]=="echo" else "replied",mid)
                     self.db.commit()
                 except Exception:
@@ -808,7 +810,7 @@ def send(path,content,transport=deliver,kind="chat",archive=None,room_id=None):
                 return "未送出：需要一筆有效訂閱。"
             url, sid, key, expires = rows[0]
             destination(url)
-            mid=room_id if kind in ("group","task") and room_id else uid()
+            mid=room_id if kind in ("group","task","chat") and room_id else uid()
             stamp=iso(time.time())
             db.execute("INSERT INTO msg(id,code,answer) VALUES(?,?,NULL)",(mid,text))
             db.execute("INSERT INTO kinds(id,kind) VALUES(?,?)",(mid,kind))
@@ -816,7 +818,8 @@ def send(path,content,transport=deliver,kind="chat",archive=None,room_id=None):
                 db.execute("INSERT INTO saved.direct VALUES(?,?,?,?,1)",(mid,"out",time.time(),text))
             db.execute("INSERT INTO trace(at,op,ref) VALUES(?,?,?)",(stamp,"created_"+kind,mid))
         event=dict(eventId=mid,name=EVENT,timestamp=stamp,data=dict(room="private" if path.name=="private.sqlite" else "demo",id=mid),cursor=None)
-        for attempt in range(3):
+        attempts=1 if kind=="chat" and room_id else 3
+        for attempt in range(attempts):
             if not db.execute("SELECT 1 FROM subs WHERE url=? AND sid=? AND key=? AND expires>?",(url,sid,key,time.time())).fetchone():
                 return "訂閱已變更，停止傳送。"
             try:
@@ -840,5 +843,5 @@ def send(path,content,transport=deliver,kind="chat",archive=None,room_id=None):
             if 200<=status<300:
                 return "事件已送達"
             if status not in (0,408,429) and status<500: break
-            if attempt<2: time.sleep(2**attempt)
+            if attempt+1<attempts: time.sleep(2**attempt)
         return "未確認送達：" + ({-1:"TLS 驗證失敗",0:"連線異常"}.get(status,"HTTP "+str(status)))

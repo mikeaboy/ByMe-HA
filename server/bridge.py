@@ -40,6 +40,10 @@ class Relay:
                     return
                 mid, body = item
                 db.execute("INSERT INTO dispatch VALUES(?, 'pending')", (mid,))
+                if mid.startswith("test:") and not db.execute(
+                    "SELECT 1 FROM messages JOIN message_times USING(seq) WHERE id=? AND at>unixepoch()-300",(mid,)).fetchone():
+                    db.execute("UPDATE dispatch SET state='expired' WHERE id=?",(mid,))
+                    return
                 task=mid.startswith("task:")
                 if task and not db.execute("SELECT 1 FROM assignments WHERE room=? AND event=? AND state='queued'",(self.room,mid[5:])).fetchone():
                     db.execute("UPDATE dispatch SET state='cancelled' WHERE id=?",(mid,))
@@ -47,6 +51,8 @@ class Relay:
             # Never automatically replay a pending operation after an ambiguous failure.
             try:
                 kwargs={"kind":"task","room_id":mid[5:]} if task else {}
+                if mid.startswith("test:"):
+                    kwargs={"kind":"chat","room_id":mid[5:]}
                 state = mcp.send(self.session, body, self.transport, archive=self.archive,**kwargs)
             except (ValueError, sqlite3.Error):
                 state = "未確認送達"

@@ -77,7 +77,7 @@ class Directory:
             for k,state,updated in db.execute("SELECT room,state,updated FROM assignments WHERE state IN ('working','waiting') ORDER BY updated"):
                 if presence.get(k)=="online":
                     live[k]=dict(label="等待授權" if state=="waiting" else "處理中",at=updated)
-            return dict(modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+            return dict(resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def restrict(self,room,enabled):
         with self.lock,closing(sqlite3.connect(self.path)) as db,db:
@@ -117,6 +117,13 @@ class Directory:
         if not isinstance(body,dict):
             raise ValueError()
         op=body.get("op")
+        if op in ("resident_check","resident_test","resident_remind","resident_note"):
+            from . import resident_center
+            room=body.get("room")
+            if op=="resident_remind":
+                return resident_center.remind(self,room,body.get("event"))
+            with self.lock, closing(sqlite3.connect(self.path)) as db:
+                return resident_center.inspect(self,db,room,op=="resident_test",body if op=="resident_note" else None)
         with self.lock, closing(sqlite3.connect(self.path)) as db:
             if op=="activity":return activity.history(self,body.get("room"))
             if op in ("setup_subscription","disconnect_subscription"):

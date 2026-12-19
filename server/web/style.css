@@ -128,3 +128,9 @@ dialog .member .danger{width:auto;flex:none;padding:0 15px;margin:0}dialog .memb
 .chat-mode select{font:inherit;color:inherit;background:transparent;border:1px solid #78968d;border-radius:10px;width:100%;padding:10px}
 .chat-mode label{min-height:40px;cursor:pointer}
 .chat-mode input[type=checkbox]{width:20px;height:20px;accent-color:#106958}
+.profile-field{display:grid;gap:4px;font-size:14px;color:var(--gray)}
+.profile-field input{width:100%;font-size:16px;color:var(--ink)}
+.check-line{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid #16333312;font-size:14px}
+.check-line span{flex:none;color:var(--gray)}
+.check-line strong{text-align:right;font-weight:600}
+.chat header .flex:has(.subscription-help){flex-wrap:wrap}

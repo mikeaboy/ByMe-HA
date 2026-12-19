@@ -144,7 +144,9 @@ class Subscriptions:
             db.execute("ATTACH DATABASE ? AS saved",(str(link.archive),))
             for table in ("inbox","msg","kinds","saved.direct","saved.notices","saved.work_journal"):
                 db.execute("DELETE FROM "+table)
-            db.execute("DELETE FROM trace WHERE op IN ('reply_attempt','reply_invalid','reply_storage','reply_closed','group_pass','group_read','reply_rejected','late_reply','group_no_reply','group_unread','read','replied','created_chat','created_group','group_timeout','group_failed','notice')")
+            db.execute("DELETE FROM trace WHERE op LIKE 'reminder_%' OR op IN ('manual_reminder','image_sent','file_sent','reply_attempt','reply_invalid','reply_storage','reply_closed','group_pass','group_read','reply_rejected','late_reply','group_no_reply','group_unread','read','replied','created_chat','created_group','group_timeout','group_failed','notice')")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='capability_notes'").fetchone():
+                db.execute("DELETE FROM capability_notes")
             link.guard.reset_inbox=True
 
     def active(self,link):
