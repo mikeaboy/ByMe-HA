@@ -383,6 +383,43 @@ class PrivateLinks(unittest.TestCase):
 
 
 class ReplyBudget(unittest.TestCase):
+    def test_modes_and_skip(self):
+        import sqlite3,json
+        from contextlib import closing
+        from server import group_turns as turns
+        from server.directory import DEFAULT
+        with closing(sqlite3.connect(":memory:")) as db,db:
+            turns.install(db)
+            db.executescript("""
+                CREATE TABLE messages(seq INTEGER PRIMARY KEY,id TEXT,room TEXT,body TEXT);
+                CREATE TABLE cards(room TEXT,name TEXT);
+                CREATE TABLE private_links(room TEXT,floor INTEGER);
+                INSERT INTO cards VALUES('a','A'),('b','B'),('c','C');
+                INSERT INTO private_links VALUES('a',0),('b',0),('c',0);
+            """)
+            room="group:room"
+            def begin(**options):
+                db.execute("INSERT OR REPLACE INTO chat_modes VALUES(?,?)",(room,json.dumps(dict(DEFAULT,**options))))
+                seq=db.execute("INSERT INTO messages(room,body) VALUES(?,?)",(room,"new")).lastrowid
+                turns.enqueue(db,room,seq,set("abc"))
+            for mode,count in [("free",15),("discussion",5),("individual",3)]:
+                begin(mode=mode,parallel=False)
+                for i in range(count):
+                    jobs=turns.ready_jobs(db)
+                    self.assertEqual(len(jobs),1)
+                    _,_,key,event,_=jobs[0]
+                    if not i:
+                        with self.assertRaises(turns.ReplyRequired):turns.publish(db,key,event,"[[PASS]]")
+                    self.assertTrue(turns.publish(db,key,event,str(i)))
+                self.assertFalse(turns.ready_jobs(db))
+            begin(reset=False,skip=True,late=False)
+            self.assertEqual(db.execute("SELECT used FROM discussions").fetchone()[0],3)
+            jobs=turns.ready_jobs(db)
+            self.assertEqual(len(jobs),3)
+            self.assertTrue(turns.publish(db,jobs[0][2],jobs[0][3],"[[PASS]]"))
+            db.execute("UPDATE group_turns SET deadline=1")
+            self.assertFalse(turns.publish(db,jobs[1][2],jobs[1][3],"late"))
+
     def test_default_cap_and_new_user_message(self):
         import sqlite3
         from contextlib import closing

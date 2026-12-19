@@ -394,7 +394,12 @@ class Probe:
                     if row[1] is None:
                         if shared:
                             from . import group_turns
-                            if not group_turns.publish(self.db,self.room,mid,reply):
+                            try:
+                                published=group_turns.publish(self.db,self.room,mid,reply)
+                            except group_turns.ReplyRequired:
+                                self.db.rollback()
+                                return dict(isError=True,content=[dict(type="text",text="Natural skipping is disabled. Reply with a message using the same event id.")])
+                            if not published:
                                 self.db.rollback()
                                 self.log("reply_closed",mid)
                                 return dict(isError=True,content=[dict(type="text",text="Discussion replaced or limit reached. Do not retry.")])

@@ -20,6 +20,17 @@ class Phone(test_remote.TunnelTest):
         token=self.request("pair",{})["token"]
         self.mobile["Authorization"]="Bearer "+token
 
+    def test_mode_conflict(self):
+        self.pair_phone()
+        room="group:room"
+        old=self.request("directory")["modes"][room]
+        args=dict(room=room,previous="",rules="",previous_settings=old)
+        self.op("group_rules",400,mode_settings=dict(old,late=1),**args)
+        new=dict(old,mode="discussion",parallel=False)
+        self.op("group_rules",mode_settings=new,**args)
+        self.op("group_rules",400,mode_settings=old,**args)
+        self.assertEqual(self.request("directory")["modes"][room],new)
+
     def test_shell_origin_and_revoke(self):
         headers={"Host":self.host,"X-Forwarded-Proto":"https"}
         for filename in ("","app.js","style.css","icon.svg","manifest.webmanifest"):

@@ -9,6 +9,17 @@ import unicodedata
 from . import activity, tasks
 
 
+MODES={"free":"自由聊天","discussion":"共同討論","individual":"各自回答"}
+DEFAULT=dict(mode="free",parallel=True,reset=True,skip=False,late=True)
+OPTIONS={"parallel":"同時回覆","reset":"屋主發言重算","skip":"自然略過","late":"逾時補回"}
+SCHEMA="CREATE TABLE IF NOT EXISTS chat_modes(room TEXT PRIMARY KEY, data TEXT NOT NULL);"
+
+
+def settings(db,room):
+    row=db.execute("SELECT data FROM chat_modes WHERE room=?",(room,)).fetchone()
+    return json.loads(row[0]) if row else DEFAULT.copy()
+
+
 class Directory:
     def __init__(self, path, rooms):
         self.path, self.rooms = path, rooms
@@ -36,6 +47,7 @@ class Directory:
                     DELETE FROM message_times WHERE seq=old.seq;
                 END;
             """)
+            db.execute(SCHEMA)
             tasks.install(db)
             for table in ("cards","circles"):
                 for key,name in db.execute("SELECT room,name FROM "+table+" WHERE room NOT IN (SELECT room FROM removed_rooms)"):
@@ -65,7 +77,7 @@ class Directory:
             for k,state,updated in db.execute("SELECT room,state,updated FROM assignments WHERE state IN ('working','waiting') ORDER BY updated"):
                 if presence.get(k)=="online":
                     live[k]=dict(label="等待授權" if state=="waiting" else "處理中",at=updated)
-            return dict(chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+            return dict(modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def restrict(self,room,enabled):
         with self.lock,closing(sqlite3.connect(self.path)) as db,db:
@@ -80,6 +92,26 @@ class Directory:
         stamp=time.strftime("%Y/%m/%d %H:%M:%S",time.gmtime(time.time()+8*3600))
         return db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?)",
             ("reply:membership:"+secrets.token_hex(16),room,"群組紀錄 · "+stamp+" · "+text)).lastrowid
+
+    def save_mode(self,db,room,body,creating=False):
+        if "mode_settings" not in body:return
+        data=body["mode_settings"]
+        old=settings(db,room)
+        if not creating and old!=body.get("previous_settings"):
+            raise ValueError("其他裝置已修改模式，請重新開啟群規。")
+        if (not isinstance(data,dict) or data.keys()!=DEFAULT.keys() or
+            not isinstance(data["mode"],str) or data["mode"] not in MODES or
+            any(type(data[k]) is not bool for k in OPTIONS)):
+            raise ValueError("群聊設定格式錯誤。")
+        if old==data:return
+        db.execute("INSERT OR REPLACE INTO chat_modes VALUES(?,?)",(room,json.dumps(data)))
+        if self.links:
+            if data["mode"]!=old["mode"]:
+                db.execute("DELETE FROM group_turns WHERE room=? AND followup=1",(room,))
+            if not data["late"]:
+                db.execute("DELETE FROM group_turns WHERE room=? AND deadline<0",(room,))
+        changes=[label+("開啟" if data[k] else "關閉") for k,label in OPTIONS.items() if old[k]!=data[k]]
+        self.group_notice(db,room,"屋主設定"+ "、".join([MODES[data["mode"]]]+changes))
 
     def change(self, body):
         if not isinstance(body,dict):
@@ -125,6 +157,7 @@ class Directory:
                 old=db.execute("SELECT rules FROM group_rules WHERE room=?",(room,)).fetchone()
                 previous=old[0] if old else ""
                 if previous!=body.get("previous"):raise ValueError("群規已有變動，請重新開啟再確認。")
+                self.save_mode(db,room,body)
                 if previous!=value:
                     db.execute("INSERT OR REPLACE INTO group_rules VALUES(?,?)",(room,value))
                     self.group_notice(db,room,"屋主已更新群規："+value if value else "屋主已取消群規")
@@ -212,6 +245,11 @@ class Directory:
                 room="group:"+secrets.token_hex(12)
                 db.execute("INSERT INTO circles VALUES(?,?,?)",(room,name,json.dumps(members)))
                 self.group_notice(db,room,"你建立群組並邀請了"+"、".join(self.rooms[k] for k in members))
+                if body.get("limit") is not None:
+                    cap=body["limit"]
+                    if not self.links or type(cap) is not int or not 0<=cap<=1000:raise ValueError()
+                    db.execute("INSERT INTO group_limits VALUES(?,?)",(room,cap))
+                self.save_mode(db,room,body,True)
                 if rules:
                     db.execute("INSERT INTO group_rules VALUES(?,?)",(room,rules))
                     self.group_notice(db,room,"屋主已設定群規："+rules)
