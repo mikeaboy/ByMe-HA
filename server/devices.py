@@ -62,13 +62,14 @@ class Devices:
         self.path = path
         with self.transaction() as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS push_identity(pem BLOB);
                 CREATE TABLE IF NOT EXISTS invitations(code BLOB PRIMARY KEY, expires REAL);
                 CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, fingerprint BLOB UNIQUE);
             """)
 
             db.execute("BEGIN IMMEDIATE")
-            for table,columns in (("devices",("name TEXT","place TEXT","paired_at INTEGER","kind TEXT","pair_ip TEXT","pair_location TEXT")),
-                                  ("invitations",("name TEXT","place TEXT"))):
+            for table,columns in (("devices",("name TEXT","place TEXT","paired_at INTEGER","kind TEXT","pair_ip TEXT","pair_location TEXT","readonly INTEGER DEFAULT 0","push_url TEXT")),
+                                  ("invitations",("name TEXT","place TEXT","readonly INTEGER DEFAULT 0"))):
                 existing={r[1] for r in db.execute("PRAGMA table_info("+table+")")}
                 for column in columns:
                     if column.split()[0] not in existing:
@@ -83,23 +84,23 @@ class Devices:
         finally:
             db.close()
 
-    def invite(self,name="",place=""):
+    def invite(self,name="",place="",readonly=False):
         code = secrets.token_urlsafe(32)
         with self.transaction() as db:
             db.execute("DELETE FROM invitations")
-            db.execute("INSERT INTO invitations(code,expires,name,place) VALUES (?,?,?,?)", (digest(code), time.time()+180,label(name),label(place)))
+            db.execute("INSERT INTO invitations(code,expires,name,place,readonly) VALUES (?,?,?,?,?)", (digest(code), time.time()+180,label(name),label(place),int(readonly)))
         return code
 
     def redeem(self, code, kind="", pair_ip=None, pair_location=None):
         with self.transaction() as db:
             db.execute("BEGIN IMMEDIATE")
-            record=db.execute("SELECT name,place FROM invitations WHERE code=? AND expires>?",
+            record=db.execute("SELECT name,place,readonly FROM invitations WHERE code=? AND expires>?",
                               (digest(code), time.time())).fetchone()
             if not record:return None
             db.execute("DELETE FROM invitations WHERE code=?",(digest(code),))
             device, token = secrets.token_hex(16), secrets.token_urlsafe(32)
-            db.execute("INSERT INTO devices(id,fingerprint,name,place,paired_at,kind,pair_ip,pair_location) VALUES (?,?,?,?,?,?,?,?)",
-                       (device,digest(token),record[0],record[1],int(time.time()),kind,pair_ip,pair_location if pair_ip else None))
+            db.execute("INSERT INTO devices(id,fingerprint,name,place,paired_at,kind,pair_ip,pair_location,readonly) VALUES (?,?,?,?,?,?,?,?,?)",
+                       (device,digest(token),record[0],record[1],int(time.time()),kind,pair_ip,pair_location if pair_ip else None,record[2]))
             return dict(device=device, token=token)
 
     def valid(self, token, kind=""):
@@ -108,6 +109,21 @@ class Devices:
             if row and not row[0] and kind:
                 db.execute("UPDATE devices SET kind=? WHERE fingerprint=? AND coalesce(kind,'')=''",(kind,digest(token)))
             return row is not None
+
+    def access(self,token):
+        with self.transaction() as db:
+            row=db.execute("SELECT readonly,push_url IS NOT NULL FROM devices WHERE fingerprint=?",(digest(token),)).fetchone()
+            return tuple(map(bool,row)) if row else (True,False)
+
+    def readonly(self,device,value=None):
+        with self.transaction() as db:
+            if value is not None:db.execute("UPDATE devices SET readonly=? WHERE id=?",(int(value),device))
+            row=db.execute("SELECT readonly FROM devices WHERE id=?",(device,)).fetchone()
+            return bool(row and row[0])
+
+    def push(self,token,url):
+        with self.transaction() as db:
+            db.execute("UPDATE devices SET push_url=? WHERE fingerprint=?",(url,digest(token)))
 
     def describe(self,device,name,place):
         with self.transaction() as db:

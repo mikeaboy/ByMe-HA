@@ -1,7 +1,12 @@
-const assets=['/','/app.js','/style.css','/manifest.webmanifest','/icon.svg'];
-self.addEventListener('install',e=>e.waitUntil(caches.open('byme-shell-1').then(c=>c.addAll(assets))));
-self.addEventListener('fetch',e=>{
-  const url=new URL(e.request.url);
-  if(url.origin===location.origin&&assets.includes(url.pathname)&&e.request.method==='GET')
-    e.respondWith(fetch(e.request).catch(()=>caches.match(url.pathname)));
+self.addEventListener('push',event=>event.waitUntil(
+ self.registration.showNotification('ByMe',{body:'有新訊息，點一下開啟聊天。',icon:'./icon.svg',tag:'byme-new'})
+));
+self.addEventListener('notificationclick',event=>{
+ event.notification.close();
+ event.waitUntil((async()=>{
+  const pages=await self.clients.matchAll({type:'window',includeUncontrolled:true});
+  const page=pages.find(p=>p.url.startsWith(self.registration.scope));
+  if(page){await page.focus();page.postMessage('refresh');return}
+  await self.clients.openWindow(self.registration.scope);
+ })());
 });

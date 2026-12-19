@@ -106,6 +106,7 @@ aside{position:fixed;bottom:calc(env(safe-area-inset-bottom) + 85px);left:50%;tr
 
 .presence{display:inline-flex;flex:none;align-items:center;gap:5px;font-size:12px;font-weight:500;color:var(--gray);white-space:nowrap}
 .presence:before{content:"";width:7px;height:7px;border-radius:50%;background:#d99a23}
+.presence.working:before{background:#2878cb}
 .presence.online:before{background:#24996a}
 .presence.offline:before{background:#cf5656}
 .item time{margin-left:auto;flex:none}

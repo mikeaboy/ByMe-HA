@@ -33,6 +33,11 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
         from .directory import Directory
         directory = Directory(path,rooms)
 
+    from . import realtime
+    import threading
+    push=realtime.Push(devices,tunnel_host)
+    slots=threading.BoundedSemaphore(24)
+
     class Handler(mcp.Handler):
         def setup(self):
             self.request.settimeout(10)
@@ -53,7 +58,7 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 self.send_header("ByMe-Room-Count", str(len(rooms)))
                 if directory:
                     self.send_header("ByMe-Directory",hashlib.sha256(
-                        json.dumps([rooms,directory.read_positions(),directory.links.status_snapshot() if directory.links else {}],sort_keys=True).encode()).hexdigest()[:20])
+                        json.dumps([directory.snapshot(),self.readonly],sort_keys=True).encode()).hexdigest()[:20])
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -84,7 +89,8 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 data = (Path(__file__).parent / "web" / name).read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", mime + "; charset=utf-8")
-                self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+                connect_src="connect-src 'self' wss://"+tunnel_host+"; " if tunnel_host else ""
+                self.send_header("Content-Security-Policy", "default-src 'self'; "+connect_src+"img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
                 self.send_header("Cache-Control","no-store")
                 self.send_header("X-Content-Type-Options","nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
@@ -97,6 +103,9 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
             browser = bool(tunnel_host and self.headers.get_all("X-ByMe-Session")==["browser"])
             if browser and self.command=="POST" and self.headers.get_all("Origin")!=["https://"+tunnel_host]:
                 return self.respond(403,{})
+            if tunnel_host and self.path=="/v1/events" and self.headers.get_all("Origin"):
+                if self.headers.get_all("Origin")!=["https://"+tunnel_host]:return self.respond(403,{})
+                browser=True
             auth=self.headers.get_all("Authorization",[])
             if self.headers.get("Transfer-Encoding") or len(auth)>1:
                 return self.respond(400,{})
@@ -125,6 +134,24 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 hmac.compare_digest(token, item) for item in devices)
             if not valid:
                 return self.respond(401, {})
+            readonly,pushed=devices.access(token) if persistent else (False,False)
+            self.readonly=readonly
+            if tunnel_host and self.path=="/v1/events":
+                if browser and self.headers.get_all("Origin")!=["https://"+tunnel_host]:return self.respond(403,{})
+                if not slots.acquire(False):return self.respond(503,{})
+                try:return realtime.socket_stream(self,devices,token,path)
+                finally:slots.release()
+            if tunnel_host and self.path=="/v1/push":
+                if not browser or self.headers.get_all("Origin")!=["https://"+tunnel_host]:return self.respond(403,{})
+                payload=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if payload=={"key":True}:return self.respond(200,{"key":push.public()})
+                if not isinstance(payload,dict) or "endpoint" not in payload:return self.respond(400,{})
+                value=payload["endpoint"]
+                if value is not None:realtime.endpoint(value)
+                devices.push(token,value)
+                return self.respond(200,{"ok":True})
+            if readonly and self.command=="POST" and self.path=="/v1/messages":
+                return self.respond(403,{"error":"此裝置僅供閱覽"})
             if browser and self.command=="POST" and self.path=="/v1/session":
                 size=int(self.headers["Content-Length"])
                 if size>64 or json.loads(self.rfile.read(size))!={} or not re.fullmatch(r"[A-Za-z0-9_-]{43}",token):
@@ -138,6 +165,8 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
             if self.path == "/v1/directory" and directory:
                 if self.command == "GET":
                     snapshot=directory.snapshot()
+                    snapshot.update(readonly=readonly,push_enabled=pushed)
+                    if readonly:snapshot["pending"]=[]
                     if persistent:snapshot["this_device"]=devices.own_pairing(token)
                     return self.respond(200,snapshot)
                 size=int(self.headers.get("Content-Length",0))
@@ -145,6 +174,8 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                     return self.respond(413,{})
                 body=json.loads(self.rfile.read(size))
                 try:
+                    if readonly and (not isinstance(body,dict) or body.get("op") not in ("tasks","activity")):
+                        return self.respond(403,{"error":"此裝置僅供閱覽"})
                     result=directory.change(body)
                 except ValueError as exc:
                     return self.respond(400,{"error":str(exc) or "請檢查輸入內容。"})
@@ -219,5 +250,12 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
         do_POST = do_GET
 
     listener = ThreadingHTTPServer(("0.0.0.0", tunnel_port) if tunnel_host else ("127.0.0.1", 0), Handler)
+    listener.finished=threading.Event()
+    listener.push=push
+    close_server=listener.server_close
+    def finish():
+        listener.finished.set()
+        close_server()
+    listener.server_close=finish
     listener.directory = directory
     return listener

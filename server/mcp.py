@@ -208,7 +208,7 @@ class Probe:
             return dict(protocolVersion="2025-03-26",capabilities={"tools":{},"events":{}},
                         serverInfo=dict(name="ByMe Events Probe",version="0.6.3"))
         if method=="events/list":
-            return {"events":[dict(name=EVENT,description=("ByMe direct and group turns addressed to this authorized resident. room=private routes BOTH direct and joined group events. Reply to each new event." if self.private else "Synthetic test only. Use room=demo."),
+            return {"events":[dict(name=EVENT,description=("ByMe direct and group turns addressed to this authorized resident. room=private routes BOTH direct and joined group events. Follow owner_rules for participation. Each event has a distinct id." if self.private else "Synthetic test only. Use room=demo."),
                 delivery=["webhook"],inputSchema=schema("room"),payloadSchema=schema("room","id"))]}
         if method in ("events/subscribe","events/unsubscribe"):
             self.log("subscribe_received" if method=="events/subscribe" else "unsubscribe_received")
@@ -340,6 +340,10 @@ class Probe:
                 self.record_activity(a)
                 text="OK"
             elif p["name"]=="notify_user":
+                if self.private and hasattr(self,"store"):
+                    with closing(sqlite3.connect(self.store)) as policy:
+                        if policy.execute("SELECT 1 FROM chat_only WHERE room=?",(self.room,)).fetchone():
+                            return dict(isError=True,content=[dict(type="text",text="Owner disabled unsolicited notifications.")])
                 try:
                     rid=a["request_id"]
                     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}",rid): raise ValueError()

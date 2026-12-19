@@ -63,6 +63,10 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
             links=Subscriptions(sync.directory,host)
             stack.callback(links.close)
             listeners.append(stack.enter_context(make_server(store, devices, rooms, tunnel_host=host,directory=sync.directory)))
+            push_worker=threading.Thread(target=listeners[-1].push.watch,args=(store,stop),daemon=True)
+            push_worker.start()
+            stack.callback(push_worker.join,6)
+            stack.callback(stop.set)
         cleanup = None
         if ingress:
             from .cleanup import Cleanup

@@ -170,6 +170,11 @@ class PrivateLinks(unittest.TestCase):
                     self.assertTrue(update(key,job,"done")["isError"])
                     self.assertEqual(current_task()["state"],"cancelled")
                     p.events[key].get(timeout=4)
+                    directory.restrict(room,True)
+                    self.assertIn(room,directory.snapshot()["chat_only"])
+                    with self.assertRaises(ValueError):
+                        directory.change(dict(op="task_create",room=room,id=str(uuid4()),title="blocked"))
+                    directory.restrict(room,False)
                     third=add("C")
                     group=api("directory",dict(op="group",name="AB",members=[room,other]))["room"]
                     outside=api("directory",dict(op="group",name="BC",members=[other,third]))["room"]
@@ -234,9 +239,10 @@ class PrivateLinks(unittest.TestCase):
                     follow_text=str(follow_result)
                     self.assertIn("resident",follow_text)
                     self.assertEqual(header(follow_result)["continuation_of"],next(x["seq"] for x in rows if "next answer" in x["body"]))
-                    self.assertIn("請接續 continuation_of",follow_text)
+                    self.assertIn("continuation_of",follow_text)
+                    self.assertNotIn("每個新事件請自然回覆",follow_text)
                     self.assertIn("next answer",follow_text)
-                    self.assertNotIn("[[PASS]]",follow_text)
+                    self.assertIn("[[PASS]]",follow_text)
                     self.assertEqual(api("directory")["live"][group]["used"],2)
                     send("new input",group)
                     self.assertTrue(p.tool(first,"send_message",reply_to=follow,text="old")["isError"])

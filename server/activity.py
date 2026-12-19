@@ -57,7 +57,7 @@ def history(directory,room):
 
 def current(link, now, event=None):
     """Return a label and timestamp only. A webhook receipt is not a model read."""
-    labels={"group_pass":"暫不接話","created_chat":"派送中","created_group":"派送中","read":"已讀取","replied":"已回覆",
+    labels={"group_pass":"暫不接話","created_task":"派送中","created_chat":"派送中","created_group":"派送中","read":"已讀取","replied":"已回覆",
             "notice":"已發通知","group_timeout":"群聊回覆逾時","group_unread":"群聊未讀取（逾時）","group_no_reply":"群聊已讀未回覆（逾時）","group_failed":"群聊派送失敗"}
     query="SELECT at,op FROM trace WHERE (op IN ("+",".join("?"*len(labels))+") OR op LIKE 'webhook_%')"
     args=tuple(labels)
@@ -67,17 +67,21 @@ def current(link, now, event=None):
     rows=read(link.path,query+" ORDER BY rowid DESC LIMIT 1",args)
     stamp=0
     label="等待讀取" if event else "待命中"
+    focused=bool(event)
     if rows:
         raw,op=rows[0]
         stamp=datetime.fromisoformat(raw.replace("Z","+00:00")).timestamp()
         label=labels.get(op,"等待讀取" if op.startswith("webhook_2") else "派送未確認")
+    if rows and op.startswith("webhook_") and not event:
+        recent=read(link.path,"SELECT ref FROM trace WHERE op=? AND at=? ORDER BY rowid DESC LIMIT 1",(op,raw))
+        if recent:event=recent[0][0]
     if event and rows and op.startswith("webhook_"):
         actions=read(link.path,"SELECT at,op FROM trace WHERE ref=? AND op IN ('read','replied') ORDER BY rowid DESC LIMIT 1",(event,))
         if actions:
             raw,op=actions[0]
             stamp=datetime.fromisoformat(raw.replace("Z","+00:00")).timestamp()
             label=labels[op]
-    if not event:
+    if not focused:
         jobs=read(link.archive,"SELECT at,phase FROM work_journal ORDER BY rowid DESC LIMIT 1")
         if jobs and jobs[0][0]>stamp:
             stamp,phase=jobs[0]

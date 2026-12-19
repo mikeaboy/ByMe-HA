@@ -16,6 +16,7 @@ class Directory:
         self.links = None
         with closing(sqlite3.connect(path)) as db, db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS chat_only(room TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS read_positions(room TEXT PRIMARY KEY,seq INTEGER NOT NULL);
                 CREATE TRIGGER IF NOT EXISTS clear_read_position AFTER DELETE ON messages BEGIN
                     DELETE FROM read_positions WHERE room=old.room AND seq=old.seq;
@@ -60,7 +61,20 @@ class Directory:
                 states,live=self.links.status_snapshot()
                 presence.update(states)
             rules={r:v for r,v in db.execute("SELECT room,rules FROM group_rules") if r in groups}
-            return dict(rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+            restricted=[r[0] for r in db.execute("SELECT room FROM chat_only") if r[0] in cards]
+            for k,state,updated in db.execute("SELECT room,state,updated FROM assignments WHERE state IN ('working','waiting') ORDER BY updated"):
+                if presence.get(k)=="online":
+                    live[k]=dict(label="等待授權" if state=="waiting" else "處理中",at=updated)
+            return dict(chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+
+    def restrict(self,room,enabled):
+        with self.lock,closing(sqlite3.connect(self.path)) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM cards WHERE room=?",(room,)).fetchone():raise ValueError()
+            if enabled:
+                db.execute("INSERT OR IGNORE INTO chat_only VALUES(?)",(room,))
+                db.execute("UPDATE assignments SET state='cancelled',note='已改為僅聊天',updated=? WHERE room=? AND state NOT IN ('done','cancelled','failed')",(time.time(),room))
+            else:db.execute("DELETE FROM chat_only WHERE room=?",(room,))
 
     def group_notice(self,db,room,text):
         stamp=time.strftime("%Y/%m/%d %H:%M:%S",time.gmtime(time.time()+8*3600))
@@ -92,6 +106,8 @@ class Directory:
                 room=body.get("room")
                 if not isinstance(room,str) or room not in self.rooms or not room.startswith("direct:"):
                     raise ValueError("請選擇住戶的私聊。")
+                if op in ("task_create","task_approve") and db.execute("SELECT 1 FROM chat_only WHERE room=?",(room,)).fetchone():
+                    raise ValueError("此住戶僅能聊天。")
                 result=tasks.owner(db,body)
             elif op=="mark_read":
                 room,seq=body.get("room"),body.get("seq")
