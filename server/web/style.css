@@ -92,7 +92,9 @@ aside{position:fixed;bottom:calc(env(safe-area-inset-bottom) + 85px);left:50%;tr
 .chat main{background:#eff5f1;padding:12px 13px}
 .chat .note{text-align:center;background:#e1ece5;color:#48665b}
 .bubble{margin-top:9px;display:flex;gap:6px;align-items:end}
-.bubble p{max-width:75%;white-space:pre-wrap;background:white;padding:10px 14px;border-radius:18px 18px 18px 4px;box-shadow:0 1px 1px #1633330a;user-select:text}
+.bubble .message-content{min-width:0;max-width:75%;width:max-content}
+.bubble time{flex:none;white-space:nowrap}
+.bubble p{white-space:pre-wrap;background:white;padding:10px 14px;border-radius:18px 18px 18px 4px;box-shadow:0 1px 1px #1633330a;user-select:text}
 .bubble.mine{flex-direction:row-reverse}
 .bubble.mine p{background:#086959;color:white;border-radius:18px 18px 4px 18px}
 .bubble time,.day{font-size:11px;color:var(--gray)}
