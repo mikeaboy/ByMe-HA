@@ -356,7 +356,7 @@ class Probe:
                 q("BEGIN IMMEDIATE")
                 try:
                     row=q("SELECT code,answer,kind FROM msg JOIN kinds USING(id) WHERE id=?",(mid,)).fetchone()
-                    if shared and row[1] is None and q("SELECT 1 FROM trace WHERE ref=? AND op IN ('group_unread','group_no_reply','group_failed')",(mid,)).fetchone():
+                    if shared and row[1] is None and q("SELECT 1 FROM trace WHERE ref=? AND op='group_failed'",(mid,)).fetchone():
                         self.db.rollback()
                         self.log("late_reply",mid)
                         return dict(isError=True,content=[dict(type="text",text="Group turn expired. Do not retry or send privately.")])

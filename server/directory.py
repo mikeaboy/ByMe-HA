@@ -120,7 +120,11 @@ class Directory:
                 if current:
                     total=cap if cap is not None else 5*len(json.loads(current[1]))
                     db.execute("UPDATE discussions SET cap=? WHERE room=?",(total,room))
-                    if current[0]>=total:db.execute("DELETE FROM group_turns WHERE room=?",(room,))
+                    if total==0:
+                        db.execute("DELETE FROM group_turns WHERE room=?",(room,))
+                        db.execute("DELETE FROM previous_rounds WHERE room=?",(room,))
+                    elif current[0]>=total:
+                        db.execute("DELETE FROM group_turns WHERE room=? AND seq=(SELECT seq FROM discussions WHERE room=?)",(room,room))
                 result={"ok":True}
             elif op=="invite":
                 if db.execute("SELECT count(*) FROM invitations_mobile").fetchone()[0]>=10:

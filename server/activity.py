@@ -106,12 +106,12 @@ def live(links,states):
     for room,key,status in read(links.store,"SELECT room,member,status FROM turn_results WHERE ended>?",(now-30,)):
         if key in links.directory.rooms:
             detail.setdefault(room,[]).append(links.directory.rooms[key]+" "+status)
-    for room,key in read(links.store,"SELECT room,member FROM group_turns WHERE deadline IS NULL ORDER BY n"):
+    for room,key in read(links.store,"SELECT room,member FROM group_turns JOIN discussions USING(room,seq) WHERE deadline IS NULL ORDER BY n"):
         if key in links.directory.rooms:
             label=links.directory.rooms[key]+" 派送中"
             if label not in detail.setdefault(room,[]):detail[room].append(label)
     for room,key,event,deadline in read(links.store,
-            "SELECT room,member,event,deadline FROM group_turns WHERE deadline IS NOT NULL"):
+            "SELECT room,member,event,deadline FROM group_turns JOIN discussions USING(room,seq) WHERE deadline>0"):
         if key in links.links and states.get(key)=="online" and deadline>now:
             action=current(links.links[key],now,event)
             if room in result:

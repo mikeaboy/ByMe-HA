@@ -12,6 +12,7 @@ from . import mcp, chat_content as media
 def install(db):
     db.executescript("""
     CREATE TABLE IF NOT EXISTS group_rules(room TEXT PRIMARY KEY, rules TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS previous_rounds(room TEXT,seq INTEGER PRIMARY KEY,cap INTEGER,used INTEGER,participants TEXT);
     CREATE TABLE IF NOT EXISTS group_limits(room TEXT PRIMARY KEY, cap INTEGER);
     CREATE TABLE IF NOT EXISTS discussions(room TEXT PRIMARY KEY,seq INTEGER,cap INTEGER,used INTEGER,participants TEXT);
     CREATE TABLE IF NOT EXISTS group_posts(seq INTEGER PRIMARY KEY, speaker TEXT);
@@ -23,7 +24,7 @@ def install(db):
         PRIMARY KEY(room,member));
     CREATE INDEX IF NOT EXISTS turns_order ON group_turns(room,n);
     """)
-    db.execute("DELETE FROM group_turns WHERE NOT EXISTS(SELECT 1 FROM discussions d WHERE d.room=group_turns.room AND d.seq=group_turns.seq)")
+    db.execute("DELETE FROM group_turns WHERE NOT EXISTS(SELECT 1 FROM (SELECT * FROM discussions UNION ALL SELECT * FROM previous_rounds) d WHERE d.room=group_turns.room AND d.seq=group_turns.seq)")
     if "followup" not in {row[1] for row in db.execute("PRAGMA table_info(group_turns)")}:
         db.execute("ALTER TABLE group_turns ADD COLUMN followup INTEGER NOT NULL DEFAULT 0")
         if db.execute("SELECT 1 FROM group_turns LIMIT 1").fetchone():
@@ -44,12 +45,20 @@ def members(db,room):
     return set(json.loads(row[0])) if row else set()
 
 
+def prune(db):
+    db.execute("DELETE FROM group_turns WHERE deadline<0 AND deadline>=?",(-time.time(),))
+    db.execute("DELETE FROM previous_rounds WHERE NOT EXISTS(SELECT 1 FROM group_turns t WHERE t.seq=previous_rounds.seq)")
+
+
 def enqueue(db,room,seq,eligible):
+    prune(db)
     db.execute("INSERT INTO group_posts VALUES(?,?)",(seq,"使用者"))
     people=sorted(members(db,room)&eligible)
     fixed=db.execute("SELECT cap FROM group_limits WHERE room=?",(room,)).fetchone()
     cap=fixed[0] if fixed else len(people)*5
-    db.execute("DELETE FROM group_turns WHERE room=?",(room,))
+    db.execute("DELETE FROM group_turns WHERE room=? AND followup=1",(room,))
+    db.execute("""INSERT OR REPLACE INTO previous_rounds SELECT * FROM discussions d WHERE room=?
+        AND EXISTS(SELECT 1 FROM group_turns t WHERE t.seq=d.seq)""",(room,))
     db.execute("DELETE FROM turn_results WHERE room=?",(room,))
     db.execute("INSERT OR REPLACE INTO discussions VALUES(?,?,?,0,?)",(room,seq,cap,json.dumps(people)))
     if cap:
@@ -59,9 +68,9 @@ def enqueue(db,room,seq,eligible):
 
 def active_turn(db,key,mid):
     return db.execute("""SELECT t.room,t.seq,c.name,p.floor,d.cap,d.used,d.participants
-        FROM group_turns t JOIN discussions d USING(room,seq)
+        FROM group_turns t JOIN (SELECT * FROM discussions UNION ALL SELECT * FROM previous_rounds) d USING(room,seq)
         JOIN cards c ON c.room=t.member JOIN private_links p ON p.room=t.member
-        WHERE t.event=? AND t.member=? AND t.seq>p.floor AND d.used<d.cap""",(mid,key)).fetchone()
+        WHERE t.event=? AND t.member=? AND t.seq>p.floor AND d.used<d.cap AND (t.deadline IS NULL OR (t.deadline>0 AND t.deadline+86400>?) OR t.deadline<?)""",(mid,key,time.time(),-time.time())).fetchone()
 
 
 def refresh(store,key,mid):
@@ -80,24 +89,33 @@ def publish(db,key,mid,reply):
     room,seq,actor,_,cap,used,participants=job
     allowed=members(db,room)
     if key not in allowed:return False
+    old=bool(db.execute("SELECT 1 FROM previous_rounds WHERE seq=?",(seq,)).fetchone())
+    late=db.execute("SELECT deadline FROM group_turns WHERE event=?",(mid,)).fetchone()[0]
+    late=late is not None and late<time.time()
     db.execute("DELETE FROM group_turns WHERE event=?",(mid,))
+    db.execute("DELETE FROM turn_results WHERE room=? AND seq=? AND member=?",(room,seq,key))
     if reply.strip()=="[[PASS]]":
+        if old:return True
         db.execute("INSERT OR REPLACE INTO turn_results VALUES(?,?,?,?,?)",(room,seq,key,"暫不接話",time.time()))
         return True
     row=db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?)",
-                   ("reply:group:"+mid,room,actor+"："+reply))
+                   ("reply:group:"+mid,room,actor+("（補回 #"+str(seq)+"）" if old or late else "")+"："+reply))
     db.execute("INSERT INTO group_sources VALUES(?,?)",(row.lastrowid,seq))
     db.execute("INSERT INTO group_posts VALUES(?,?)",(row.lastrowid,actor))
+    if old:
+        db.execute("UPDATE previous_rounds SET used=used+1 WHERE seq=?",(seq,))
+        if used+1>=cap:db.execute("DELETE FROM group_turns WHERE seq=?",(seq,))
+        return True
     db.execute("UPDATE discussions SET used=used+1 WHERE room=?",(room,))
     if used+1>=cap:
-        db.execute("DELETE FROM group_turns WHERE room=?",(room,))
-    else:
+        db.execute("DELETE FROM group_turns WHERE seq=?",(seq,))
+    elif not late:
         # A peer already notified can read the latest context. Never wake the sender itself.
         for peer in (set(json.loads(participants)) & allowed)-{key}:
             db.execute("""INSERT INTO group_turns(room,seq,member,event,followup)
-                SELECT ?,?,?,?,1 WHERE NOT EXISTS(SELECT 1 FROM group_turns WHERE room=? AND member=?)
+                SELECT ?,?,?,?,1 WHERE NOT EXISTS(SELECT 1 FROM group_turns WHERE room=? AND member=? AND seq=?)
                 AND NOT EXISTS(SELECT 1 FROM turn_results WHERE room=? AND member=?)""",
-                (room,seq,peer,mcp.uid(),room,peer,room,peer))
+                (room,seq,peer,mcp.uid(),room,peer,seq,room,peer))
     return True
 
 
@@ -109,7 +127,7 @@ def context(db,room,floor,target,actor,mid):
     title=db.execute("SELECT name FROM circles WHERE room=?",(room,)).fetchone()
     # Resolve current membership on every read, separately from the original recipients.
     allowed=members(db,room)
-    row=db.execute("SELECT participants FROM discussions WHERE room=? AND seq=?",(room,target)).fetchone()
+    row=db.execute("SELECT participants FROM discussions WHERE room=? AND seq=? UNION ALL SELECT participants FROM previous_rounds WHERE room=? AND seq=?",(room,target,room,target)).fetchone()
     recipients=set(json.loads(row[0])) if row else set()
     roster=[(key,name) for key,name in db.execute("SELECT room,name FROM cards ORDER BY name")
             if key in allowed]
@@ -128,7 +146,7 @@ def context(db,room,floor,target,actor,mid):
     size=len(header)+512
     for seq,speaker,body,source in db.execute("""SELECT seq,speaker,body,target FROM messages JOIN group_posts USING(seq)
             LEFT JOIN group_sources ON reply=seq
-            WHERE room=? AND seq>? ORDER BY seq DESC""",(room,floor)):
+            WHERE room=? AND seq>? AND (seq<=? OR target=?) ORDER BY seq DESC""",(room,floor,target,target)):
         if not attachment and (seq==target or source==target):
             data=media.split(body)[1]
             if data:attachment=(seq,data)
@@ -159,7 +177,8 @@ def advance(links,job):
         def done(status="略過"):
             with db:
                 if not db.execute("DELETE FROM group_turns WHERE event=?",(mid,)).rowcount:return
-                db.execute("INSERT OR REPLACE INTO turn_results VALUES(?,?,?,?,?)",(room,seq,key,status,time.time()))
+                if db.execute("SELECT 1 FROM discussions WHERE room=? AND seq=?",(room,seq)).fetchone():
+                    db.execute("INSERT OR REPLACE INTO turn_results VALUES(?,?,?,?,?)",(room,seq,key,status,time.time()))
         if not link or key not in members(db,room) or key not in links.directory.rooms:
             return done()
         with link.guard.deliveries.sending():
@@ -187,18 +206,12 @@ def advance(links,job):
                         label={"reply_attempt":"回覆未完成","reply_invalid":"回覆格式錯誤",
                                "reply_storage":"回覆寫入失敗","reply_rejected":"回覆遭拒"}.get(attempt[0] if attempt else None,"已讀，未收到對應回覆請求")
                         log_failure(link,"group_no_reply" if first else "group_unread",mid)
-                        # Only recover a missing first reply after a peer actually posted.
-                        # Replace the expired event in place so late replies cannot count twice.
-                        if not attempt:
-                            with db:
-                                recovered=db.execute("""UPDATE group_turns
-                                    SET event=?,deadline=NULL,retried=1
-                                    WHERE event=? AND retried=0 AND followup=0
-                                    AND EXISTS (SELECT 1 FROM discussions d
-                                        WHERE d.room=group_turns.room AND d.seq=group_turns.seq
-                                        AND d.used>0 AND d.used<d.cap)""",(mcp.uid(),mid)).rowcount
-                            if recovered:
-                                log_failure(link,"group_retry",mid)
+                        status=label+"（逾時）" if first else "未讀取（逾時）"
+                        with db:
+                            if db.execute("UPDATE group_turns SET deadline=? WHERE event=? AND followup=0",(-(deadline+86400),mid)).rowcount:
+                                db.execute("""INSERT OR REPLACE INTO turn_results SELECT ?,?,?,?,?
+                                    WHERE EXISTS(SELECT 1 FROM discussions WHERE room=? AND seq=?)""",
+                                    (room,seq,key,status,time.time(),room,seq))
                                 return
                         done(label+"（逾時）" if first else "未讀取（逾時）")
                 return
@@ -220,12 +233,14 @@ def process(links,job):
     except (ValueError,KeyError,OSError):
         with closing(sqlite3.connect(links.store)) as db,db:
             if db.execute("DELETE FROM group_turns WHERE event=?",(job[3],)).rowcount:
-                db.execute("INSERT OR REPLACE INTO turn_results VALUES(?,?,?,?,?)",(*job[:3],"派送失敗",time.time()))
+                if db.execute("SELECT 1 FROM discussions WHERE room=? AND seq=?",job[:2]).fetchone():
+                    db.execute("INSERT OR REPLACE INTO turn_results VALUES(?,?,?,?,?)",(*job[:3],"派送失敗",time.time()))
 
 
 def run(links):
     with ThreadPoolExecutor(max_workers=8) as pool:
         running={}
+        cleanup_at=0
         while not links.stop.wait(.25):
             for event,future in list(running.items()):
                 if future.done():
@@ -235,8 +250,11 @@ def run(links):
                         logging.warning("ByMe group worker error: %s",type(future.exception()).__name__)
             try:
                 with closing(sqlite3.connect(links.store)) as db:
+                    if time.time()>=cleanup_at:
+                        with db:prune(db)
+                        cleanup_at=time.time()+300
                     jobs=db.execute("""SELECT room,seq,member,event,deadline FROM group_turns
-                        WHERE deadline IS NULL OR deadline<=? ORDER BY n""",(time.time(),)).fetchall()
+                        WHERE deadline IS NULL OR (deadline>0 AND deadline<=?) ORDER BY n""",(time.time(),)).fetchall()
                 for job in jobs:
                     if links.stop.is_set() or len(running)>=8:break
                     if job[3] not in running:running[job[3]]=pool.submit(process,links,job)
