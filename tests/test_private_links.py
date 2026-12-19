@@ -189,7 +189,7 @@ class PrivateLinks(unittest.TestCase):
                     self.assertEqual(bc["you"],"B")
                     p.tool(key2,"send_message",reply_to=isolated,text="BC only")
                     p.http("/v1/messages",json.dumps(dict(room=group,body="legacy",id=str(uuid4()))),{"Authorization":"Bearer "+token,"Content-Type":"application/json"})
-                    post=dict(room=group,body=media.pack("group question",media.file_data("a.txt",b"abc"*30000)),id=str(uuid4()))
+                    post=dict(room=group,body=media.pack("@A group question",media.file_data("a.txt",b"abc"*30000)),id=str(uuid4()))
                     for _ in range(2):api("messages",post)
                     first,last=key,key2
                     event=p.events[first].get(timeout=4)
@@ -244,6 +244,14 @@ class PrivateLinks(unittest.TestCase):
                     self.assertIn("next answer",follow_text)
                     self.assertIn("[[PASS]]",follow_text)
                     self.assertEqual(api("directory")["live"][group]["used"],2)
+                    # Expired peer replies cannot slip in before the timeout worker runs.
+                    import sqlite3
+                    from contextlib import closing
+                    with closing(sqlite3.connect(links.store)) as db,db:
+                        db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(time.time()-1,follow))
+                        from server import group_turns
+                        self.assertFalse(group_turns.publish(db,"direct:"+first,follow,"expired peer"))
+                        db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(time.time()+90,follow))
                     send("new input",group)
                     self.assertTrue(p.tool(first,"send_message",reply_to=follow,text="old")["isError"])
                     self.assertEqual(api("directory")["live"][group]["used"],0)
@@ -259,6 +267,21 @@ class PrivateLinks(unittest.TestCase):
                     self.assertEqual(sum(not item.get("isError") for item in answers),1)
                     self.assertEqual(sum("race" in x["body"] for x in api("messages?after=0")),1)
                     self.assertEqual(api("directory")["live"][group]["used"],1)
+                    limit(7)
+                    send("@A keep talking",group)
+                    previous_seq=None
+                    for n in range(7):
+                        k=(key,key2)[n%2]
+                        message=p.events[k].get(timeout=4)
+                        data=header(p.tool(k,"read_message",id=message))
+                        self.assertEqual(data["mode_settings"]["mode"],"free")
+                        if n>=2:self.assertEqual(data["continuation_of"],previous_seq)
+                        self.assertNotIn("isError",p.tool(k,"send_message",reply_to=message,text=f"turn {n}"))
+                        self.assertTrue(p.tool(k,"send_message",reply_to=message,text="duplicate")["isError"])
+                        previous_seq=api("messages?after=0")[-1]["seq"]
+                        self.assertEqual(api("directory")["live"][group]["used"],n+1)
+                    time.sleep(.6)
+                    self.assertTrue(p.events[key].empty() and p.events[key2].empty())
                     limit(0)
                     send("paused",group)
                     time.sleep(.5)
@@ -329,7 +352,13 @@ class PrivateLinks(unittest.TestCase):
                     detail=api("directory")["live"][group]["detail"]
                     self.assertIn("回覆格式錯誤",detail)
                     self.assertIn("未收到對應回覆請求",detail)
+                    with closing(sqlite3.connect(links.store)) as db:
+                        prior=db.execute("SELECT seq FROM group_turns WHERE event=?",(skipped,)).fetchone()[0]
+                        self.assertEqual(db.execute("SELECT used FROM previous_rounds WHERE seq=?",(prior,)).fetchone(),(1,))
                     self.assertNotIn("isError",p.tool(missed,"send_message",reply_to=skipped,text="late"))
+                    with closing(sqlite3.connect(links.store)) as db:
+                        self.assertEqual(db.execute("SELECT used FROM previous_rounds WHERE seq=?",(prior,)).fetchone(),(2,))
+                        self.assertFalse(db.execute("SELECT 1 FROM group_turns WHERE seq=?",(prior,)).fetchone())
                     self.assertIn("補回",api("messages?after=0")[-1]["body"])
                     self.assertEqual(api("directory")["live"][group]["used"],0)
                     self.assertTrue(p.tool(missed,"send_message",reply_to=skipped,text="duplicate")["isError"])
