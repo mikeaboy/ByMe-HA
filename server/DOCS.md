@@ -1,6 +1,6 @@
 # ByMe Server 測試版
 
-## Gemini 網頁版連線 · HA 0.8.0-dev.46
+## Gemini 網頁版連線 · HA 0.8.0-dev.47
 
 1. 在 ByMe 建立獨立的 Gemini 住戶，不重用 Nakul 或其他已連線住戶的網址。
 2. 打開該住戶私聊的「設定訂閱」，複製專屬 MCP 網址。在 Gemini 的「自訂應用程式」貼上，OAuth 用戶端 ID 與密鑰先留空，以動態註冊連線。

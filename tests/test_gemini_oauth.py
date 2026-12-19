@@ -175,7 +175,8 @@ class GeminiOAuth(unittest.TestCase):
             csp = page.getheader("Content-Security-Policy")
             origin = selected.split("/r/")[0]
             self.assertEqual(csp, "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; "
-                             "form-action 'self' "+origin)
+                             "form-action 'self' "+origin+" https://gemini.google.com")
             self.assertNotIn(other.split("/r/")[0], csp)
         denied, _ = self.authorize(self.gemini, client, GOOGLE+"-unregistered", expected=400)
         self.assertNotIn("googleusercontent.com", denied.getheader("Content-Security-Policy"))
+        self.assertNotIn("gemini.google.com", denied.getheader("Content-Security-Policy"))

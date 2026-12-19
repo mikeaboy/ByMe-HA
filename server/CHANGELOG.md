@@ -1,3 +1,8 @@
+## 0.8.0-dev.47 · Gemini 自動回跳第二段
+
+- 僅對已驗證的 Gemini 授權表單，放行原回呼來源及固定的 `https://gemini.google.com`，保留自動回跳。ChatGPT 頁面、授權碼檢查、PKCE 和住戶權限不變。
+- 更新後請重新從 Gemini 開啟授權頁；舊表單仍使用開啟當時的瀏覽器安全規則。
+
 ## 0.8.0-dev.46 · Gemini 授權頁回跳修正
 
 - Gemini 授權頁僅允許轉到這次已驗證的 Google 回呼來源，避免 Chromium 在送出表單後攔下 HTTP 303。ChatGPT 的頁面安全規則不變，OAuth 驗證不變。

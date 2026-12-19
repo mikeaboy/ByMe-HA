@@ -729,13 +729,13 @@ class GateHTTP:
         self.send_header("Cache-Control","no-store")
         self.send_header("Referrer-Policy","strict-origin" if html and status==200 else "no-referrer")
         self.send_header("X-Content-Type-Options","nosniff")
-        form_origin="https://chatgpt.com"
-        # Chromium applies form-action to the redirect following a submitted form.
-        # Only the validated provider for this particular consent form is trusted.
+        form_origins="https://chatgpt.com"
+        # Chromium checks every hop after a form submission. Gemini's validated
+        # callback issues a 302 back to the Gemini app after the first hop.
         if html and status==200 and consent_redirect and GEMINI_CALLBACK.fullmatch(consent_redirect):
-            form_origin="https://"+urlsplit(consent_redirect).hostname
+            form_origins="https://"+urlsplit(consent_redirect).hostname+" https://gemini.google.com"
         self.send_header("Content-Security-Policy",
-            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+form_origin)
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' "+form_origins)
         for k,v in (headers or {}).items():self.send_header(k,v)
         self.send_header("Content-Length",str(len(raw)))
         self.end_headers()
