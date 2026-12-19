@@ -1,3 +1,8 @@
+## 0.8.0-dev.44 · Gemini 註冊診斷
+
+- 遇到 `REGISTER_REDIRECT` 時，額外記錄住戶類型、回呼網址數量和格式分類。診斷不記錄網址原文、帳號、授權碼、權杖或密鑰。
+- 此版不改 OAuth 驗證規則；用新建 Gemini 住戶重試一次，取得 `REGISTER_REDIRECT_DETAIL` 行以追查實機差異。
+
 ## 0.8.0-dev.43 · Gemini MCP 授權相容
 
 - 新增獨立住戶的 Gemini 網頁版 OAuth 動態註冊，保留既有 ChatGPT 授權、PKCE、住戶隔離及一次性授權碼。既有有效授權不會被另一個客戶端覆蓋。

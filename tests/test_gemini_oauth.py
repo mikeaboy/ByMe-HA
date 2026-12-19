@@ -2,7 +2,8 @@
 import base64
 import hashlib
 import json
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
@@ -96,3 +97,23 @@ class GeminiOAuth(unittest.TestCase):
         self.peers.authorize(DEMO[1].key)
         self.authorize(self.gemini, client, GOOGLE, expected=400)
         self.assertEqual(self.peers.call(DEMO[1].key, "ping", {})["result"], {})
+
+    def test_registration_rejection_logs_categories_only(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            self.peers.http(self.gemini.prefix+"/register", json.dumps({
+                "redirect_uris": [
+                    "https://oauth-redirect-sandbox.googleusercontent.com/r/sensitive-marker/extra?opaque-secret=1",
+                    "https://private-marker.example/a/keep-me-out"
+                ],
+                "client_secret": "private-credential"
+            }), expected=400)
+            self.peers.http(self.gemini.prefix+"/register", "{}", expected=400)
+        log = out.getvalue()
+        self.assertIn("REGISTER_REDIRECT_DETAIL resident=independent list=2", log)
+        self.assertIn("google-sandbox:r:multi:query", log)
+        self.assertIn("other:a:single", log)
+        self.assertIn("REGISTER_REDIRECT_DETAIL resident=independent list=missing", log)
+        for private in ("sensitive-marker", "opaque-secret", "private-marker",
+                        "keep-me-out", "private-credential"):
+            self.assertNotIn(private, log)

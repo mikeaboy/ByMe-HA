@@ -640,6 +640,44 @@ def auth_reason(g,query):
 def diag(code):
     print("BYME_DIAG "+code,flush=True)
 
+def registration_redirect_detail(payload, independent):
+    """Log only a bounded set of categories, never submitted URL or credential values."""
+    resident="independent" if independent else "legacy"
+    if not isinstance(payload,dict) or "redirect_uris" not in payload:
+        return f"REGISTER_REDIRECT_DETAIL resident={resident} list=missing"
+    uris=payload["redirect_uris"]
+    if not isinstance(uris,list):
+        return f"REGISTER_REDIRECT_DETAIL resident={resident} list=not-array"
+    hosts={"oauth-redirect.googleusercontent.com":"google-prod",
+           "oauth-redirect-sandbox.googleusercontent.com":"google-sandbox",
+           "oauth-redirect-test.googleusercontent.com":"google-test",
+           "chatgpt.com":"chatgpt"}
+    kinds=[]
+    for uri in uris[:3]:
+        if not isinstance(uri,str):
+            kinds.append("not-string")
+            continue
+        try:
+            parsed=urlsplit(uri)
+            host=hosts.get(parsed.hostname,"other") if parsed.hostname else "missing-host"
+        except ValueError:
+            kinds.append("invalid-url")
+            continue
+        parts=parsed.path.split("/")
+        route=parts[1] if len(parts)>1 and parts[1] in ("a","r") else "other"
+        segments=len([part for part in parts if part])
+        layout=("empty" if segments<=1 else "single" if segments==2 else "multi")
+        flags=[]
+        if "?" in uri:flags.append("query")
+        if "#" in uri:flags.append("fragment")
+        if parsed.scheme!="https" or not uri.startswith("https://"):flags.append("scheme")
+        if parsed.netloc!=(parsed.hostname or ""):flags.append("authority")
+        if parsed.path.endswith("/"):flags.append("trailing-slash")
+        if len(parts)>2 and not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._~-]{0,511}",parts[2]):
+            flags.append("segment-format")
+        kinds.append(":".join([host,route,layout,*flags]))
+    return f"REGISTER_REDIRECT_DETAIL resident={resident} list={len(uris)} callbacks="+(",".join(kinds) or "none")
+
 class GateHTTP:
     def setup(self):
         self.request.settimeout(10)
@@ -754,6 +792,8 @@ class GateHTTP:
             return self.response(200,result)
         except (KeyError,TypeError,ValueError,RecursionError):
             diag(reason)
+            if reason=="REGISTER_REDIRECT":
+                diag(registration_redirect_detail(p,bool(g.prefix)))
             g.log.warning("invalid_oauth_request")
             return self.response(400,dict(error="invalid_grant" if path=="/token" else "invalid_request"))
 
