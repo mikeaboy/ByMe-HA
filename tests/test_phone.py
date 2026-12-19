@@ -74,6 +74,19 @@ class Phone(test_remote.TunnelTest):
         self.assertEqual(result["groups"][g],[b])
         self.assertNotIn(a,Directory(self.home/"messages.sqlite",{}).snapshot()["rooms"])
 
+    def test_owner_rules(self):
+        self.pair_phone()
+        room="group:room"
+        def save(previous,rules,status=200):
+            self.op("group_rules",status,room=room,previous=previous,rules=rules)
+        save("","一行\n二行")
+        save("","stale",400)
+        self.assertEqual(Directory(self.home/"messages.sqlite",self.rooms).snapshot()["rules"],{room:"一行\n二行"})
+        save("一行\n二行","")
+        self.assertFalse(self.request("directory")["rules"][room])
+        save("","x"*1001,400)
+        self.op("group_rules",400,room="direct:a",previous="",rules="no")
+
     def test_read_cursor_shared_and_monotonic(self):
         from uuid import uuid4
         self.pair_phone()

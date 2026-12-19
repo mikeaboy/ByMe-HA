@@ -24,7 +24,8 @@ class Directory:
                 CREATE INDEX IF NOT EXISTS resident_event_room ON resident_events(room,at);
                 CREATE TABLE IF NOT EXISTS cards(room TEXT PRIMARY KEY, name TEXT, data TEXT);
                 CREATE TABLE IF NOT EXISTS invitations_mobile(ticket TEXT PRIMARY KEY, expires INTEGER);
-                CREATE TABLE IF NOT EXISTS circles(room TEXT PRIMARY KEY, name TEXT, members TEXT);
+                CREATE TABLE IF NOT EXISTS group_rules(room TEXT PRIMARY KEY, rules TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS circles(room TEXT PRIMARY KEY, name TEXT, members TEXT);
                 CREATE TABLE IF NOT EXISTS join_points(room TEXT,member TEXT,floor INTEGER,PRIMARY KEY(room,member));
                 CREATE TABLE IF NOT EXISTS message_times(seq INTEGER PRIMARY KEY, at INTEGER);
                 CREATE TRIGGER IF NOT EXISTS message_clock AFTER INSERT ON messages BEGIN
@@ -57,7 +58,8 @@ class Directory:
             if self.links:
                 states,live=self.links.status_snapshot()
                 presence.update(states)
-            return dict(reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+            rules={r:v for r,v in db.execute("SELECT room,rules FROM group_rules") if r in groups}
+            return dict(rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def group_notice(self,db,room,text):
         stamp=time.strftime("%Y/%m/%d %H:%M:%S",time.gmtime(time.time()+8*3600))
@@ -90,6 +92,20 @@ class Directory:
                     raise ValueError("找不到此聊天室的訊息。")
                 db.execute("""INSERT INTO read_positions VALUES(?,?) ON CONFLICT(room)
                     DO UPDATE SET seq=max(seq,excluded.seq)""",(room,seq))
+                result={"ok":True}
+            elif op=="group_rules":
+                room=body.get("room")
+                if not isinstance(room,str) or room not in self.rooms or not room.startswith("group:"):
+                    raise ValueError("請選擇群組。")
+                value=body.get("rules")
+                if not isinstance(value,str) or len(value)>1000:raise ValueError("群規上限 1000 字。")
+                value="\n".join(clean(line,1000,True) for line in value.split("\n")).strip()
+                old=db.execute("SELECT rules FROM group_rules WHERE room=?",(room,)).fetchone()
+                previous=old[0] if old else ""
+                if previous!=body.get("previous"):raise ValueError("群規已有變動，請重新開啟再確認。")
+                if previous!=value:
+                    db.execute("INSERT OR REPLACE INTO group_rules VALUES(?,?)",(room,value))
+                    self.group_notice(db,room,"屋主已更新群規："+value if value else "屋主已取消群規")
                 result={"ok":True}
             elif op=="group_limit":
                 room=body.get("room")
