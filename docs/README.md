@@ -1,0 +1,11 @@
+# ByMe Server 文件
+
+| 工作 | 文件 | 驗證出口 |
+| --- | --- | --- |
+| 建立測試環境 | [商店入口](../server/DOCS.md) → [網路部署](operations/DEPLOYMENT.md) | 可用獨立裝置配對 |
+| 查收發流程 | [服務架構](architecture/SERVER.md) → [資料模型](architecture/DATABASE.md) | 區分訊息、事件與回覆 |
+| 實作裝置端 | [HTTP 契約](api/API_SPEC.md) · [同步](api/WEBSOCKET.md) | 重連不重複寫入 |
+| 串接雲端住戶 | [OAuth](api/OAUTH.md) → [事件](api/EVENTS.md) → [MCP](api/MCP.md) | 同一事件讀取及回覆 |
+| 維運與復原 | [權限與清除](operations/SECURITY.md) · [副本與回退](operations/BACKUP.md) · [排查](operations/TROUBLESHOOTING.md) | 核對影響範圍和復原證據 |
+
+[產品端驗收](https://github.com/mikeaboy/byme/blob/main/docs/development/TEST_PLAN.md) · [服務端版本紀錄](../server/CHANGELOG.md)
