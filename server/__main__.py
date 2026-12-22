@@ -61,6 +61,16 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
         if host:
             from .subscriptions import Subscriptions
             links=Subscriptions(sync.directory,host)
+            token = options.get("home_token") or ""
+            password = options.get("home_password") or ""
+            if (ingress and imported_bundle is None and token and 16 <= len(password) <= 64
+                    and password not in (token, options.get("cleanup_password"))):
+                from .home import Home
+                home = Home(sync.directory, token, password)
+                sync.directory.home = home
+                watcher = threading.Thread(target=home.watch, args=(stop,), daemon=True)
+                watcher.start()
+                stack.callback(watcher.join, 2)
             stack.callback(links.close)
             listeners.append(stack.enter_context(make_server(store, devices, rooms, tunnel_host=host,directory=sync.directory)))
             push_worker=threading.Thread(target=listeners[-1].push.watch,args=(store,stop),daemon=True)

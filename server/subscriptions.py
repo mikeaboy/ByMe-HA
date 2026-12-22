@@ -187,6 +187,7 @@ class Subscriptions:
         with link.access:
             if link.guard.stopped or room not in self.directory.rooms or self.stop.is_set():
                 return request.respond(404,{})
+            link.guard.home = getattr(self.directory, "home", None)
             request.server=link
             try:
                 if request.command=="GET":

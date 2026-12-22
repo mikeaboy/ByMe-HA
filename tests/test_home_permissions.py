@@ -1,0 +1,272 @@
+import json
+import re
+import sqlite3
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import patch
+from urllib.request import urlopen
+from urllib.parse import urlencode
+from urllib.error import HTTPError
+
+from server import home, ingress, mcp
+
+ROOM = 'direct:'+'a'*24
+OTHER = 'direct:'+'b'*24
+SECRET = 'fake-test-password'
+LIGHT = 'light.office'
+
+
+def snapshot(device="abc", value="off", platform="test"):
+    rows, states = [], []
+    for eid, state, attrs in [(LIGHT,value,{"friendly_name":"<svg>"}),
+                              ("sensor.temp","23",{"device_class":"temperature","unit_of_measurement":"°C"}),
+                              ("switch.kettle","off",{}), ("lock.door","locked",{}),
+                              ("sensor.address","address",{})]:
+        rows.append(dict(entity_id=eid, id=eid, unique_id=eid, device_id=device, platform=platform))
+        states.append(dict(entity_id=eid,state=state,attributes=attrs))
+    return home.catalog(rows, states, 'source')
+
+
+class PolicyTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        path = Path(temp.name)/"messages.sqlite"
+        db = sqlite3.connect(path)
+        db.executescript("""
+        CREATE TABLE cards(room PRIMARY KEY);
+        CREATE TABLE private_links(room PRIMARY KEY,route);
+        CREATE TABLE chat_only(room PRIMARY KEY);
+        CREATE TABLE removed_rooms(room PRIMARY KEY);
+        """)
+        links = {}
+        self.cards = {ROOM:dict(name="A"), OTHER:dict(name="B")}
+        for room in self.cards:
+            db.execute("INSERT INTO cards VALUES(?)",(room,))
+            db.execute("INSERT INTO private_links VALUES(?,?)",(room,room))
+            links[room] = NS(route=room,access=threading.RLock(),guard=NS(stopped=False,grant={"end":time.time()+600}))
+        db.commit()
+        db.close()
+        self.sent = []
+        self.live = snapshot()
+        self.directory = NS(path=path, links=NS(links=links), lock=threading.RLock(),
+                            snapshot=lambda:dict(cards=self.cards,chat_only=[]))
+        self.guard = links[ROOM].guard
+        self.h = home.Home(self.directory, "fake", SECRET, self.connection)
+        self.directory.home = self.h
+        self.h.refresh()
+        self.key = next(iter(self.live))
+
+    @contextmanager
+    def connection(self, token):
+        yield self.live, lambda e,op:self.sent.append((e.eid,op))
+
+    def form(self, action, **kw):
+        with self.h.db() as db:
+            binding = self.h.identity(db, ROOM)
+        return {k:[v] for k,v in dict({"action":"ha-"+action,"room":ROOM,"key":self.key,
+                    "revision":self.h.revision,"secret":SECRET,"binding":binding}, **kw).items()}
+
+    def allow(self, mode):
+        self.h.admin(self.form("open"))
+        self.h.admin(self.form("mode",mode=mode))
+
+    def read(self):
+        return self.h.request(ROOM,self.guard,"ha_get_state",{"entity_id":LIGHT})
+
+    def ask(self):
+        self.h.request(ROOM,self.guard,"ha_request_light",{"entity_id":LIGHT,"action":"on"})
+        return self.form("confirm",rid=self.h.pending[ROOM][0])
+
+    def test_default_closed_and_cross_room(self):
+        self.assertRaises(KeyError,self.read)
+        self.allow("r")
+        self.assertEqual(self.read()["state"],"off")
+        self.assertRaises(PermissionError,self.ask)
+        self.assertRaises(PermissionError,self.h.request,OTHER,self.guard,"ha_list_entities",{})
+        self.assertEqual(self.h.request(OTHER,self.directory.links.links[OTHER].guard,"ha_list_entities",{}),[])
+
+    def test_blocked_and_sensor(self):
+        for k,e in self.live.items():
+            if e.kind in ("blocked","sensitive"):
+                self.assertRaises(PermissionError,self.h.admin,self.form("open",key=k))
+            if e.kind=="sensor":
+                self.h.admin(self.form("open",key=k))
+                self.assertRaises(PermissionError,self.h.admin,self.form("mode",key=k,mode="rw"))
+        self.assertEqual(next(iter(snapshot(platform="group").values())).kind,"blocked")
+
+    def test_single_use(self):
+        self.allow("w")
+        self.assertRaises(PermissionError,self.read)
+        confirm = self.ask()
+        self.assertRaises(PermissionError,self.ask)
+        self.assertEqual(self.sent,[])
+        self.h.admin(confirm)
+        self.assertRaises(KeyError,self.h.admin,confirm)
+        self.assertEqual(self.sent,[(LIGHT,"on")])
+
+    def test_untrusted_action(self):
+        self.allow("rw")
+        for a in ({"action":"toggle"},{"action":"on","area_id":"all"},{"action":"on","room":OTHER}):
+            self.assertRaises(PermissionError,self.h.request,ROOM,self.guard,"ha_request_light",
+                              dict(entity_id=LIGHT,**a))
+        self.assertFalse(self.sent)
+
+    def test_replacement_before_approval(self):
+        self.allow("rw")
+        f=self.ask()
+        self.live=snapshot(device="new")
+        self.h.admin(f)
+        self.assertFalse(self.sent)
+        self.h.refresh()
+        self.live=snapshot()
+        self.h.refresh()
+        self.assertRaises(KeyError,self.read)
+
+    def test_stale_or_unavailable(self):
+        self.allow("r")
+        self.h.updated-=121
+        self.assertRaises(PermissionError,self.read)
+        self.live=snapshot(value="unavailable")
+        self.h.refresh()
+        self.assertRaises(KeyError,self.read)
+
+    def test_close_and_reopen(self):
+        self.allow("rw")
+        f=self.ask()
+        self.h.admin(self.form("close"))
+        self.h.admin(self.form("open"))
+        self.assertRaises(PermissionError,self.h.admin,f)
+        self.assertRaises(KeyError,self.read)
+
+    def test_chat_only(self):
+        self.allow("rw")
+        f=self.ask()
+        with self.h.db() as db:
+            db.execute("INSERT INTO chat_only VALUES(?)",(ROOM,))
+            db.execute("DELETE FROM chat_only")
+        self.h.admin(f)
+        self.assertFalse(self.sent)
+        self.assertRaises(KeyError,self.read)
+
+    def test_reauth(self):
+        self.allow("rw")
+        self.guard.grant["end"]+=10
+        self.assertRaises(KeyError,self.read)
+
+    def test_stop_and_restart(self):
+        self.allow("rw")
+        self.h.admin(self.form("stop"))
+        self.h=home.Home(self.directory,"fake",SECRET,self.connection)
+        self.h.refresh()
+        self.assertRaises(KeyError,self.read)
+
+    def test_mcp(self):
+        p=mcp.Probe(self.directory.path.parent/"private.sqlite")
+        self.addCleanup(p.db.close)
+        self.assertNotIn("ha_get_state",[x["name"] for x in p.rpc("tools/list",{})["tools"]])
+        p.home,p.room,p.guard=self.h,ROOM,self.guard
+        self.assertIn("ha_get_state",[x["name"] for x in p.rpc("tools/list",{})["tools"]])
+        args=dict(name="ha_get_state",arguments=dict(entity_id=LIGHT))
+        self.assertTrue(p.rpc("tools/call",args)["isError"])
+        self.allow("r")
+        self.assertEqual(json.loads(p.rpc("tools/call",args)["content"][0]["text"])["state"],"off")
+
+    def test_panel(self):
+        with patch.object(ingress,"SUPERVISOR","127.0.0.1"),patch.object(ingress,"healthy",return_value=True):
+            with ingress.panel(NS(bindings={}),NS(directory=self.directory,server_port=9),
+                               ("127.0.0.1",0),host="test.invalid",devices=NS(paired=lambda:[])) as app:
+                t=threading.Thread(target=app.serve_forever,daemon=True)
+                t.start()
+                try:
+                    url=f"http://127.0.0.1:{app.server_port}/"
+                    page=urlopen(url).read().decode()
+                    self.assertIn("&lt;svg&gt;",page)
+                    self.assertNotIn(SECRET,page)
+                    f=self.form("open")
+                    with self.assertRaises(HTTPError) as ex:
+                        urlopen(url,urlencode(f,doseq=True).encode())
+                    self.assertEqual(ex.exception.code,403)
+                    f["csrf"]=re.search('name="csrf" value="([^"]+)"',page)[1]
+                    result=urlopen(url,urlencode(f,doseq=True).encode()).read().decode()
+                    self.assertIn("停止開放",result)
+                finally:
+                    app.shutdown()
+                    t.join()
+
+    def test_denied(self):
+        self.allow("rw")
+        f = self.ask()
+        self.h.admin(dict(f, action=["ha-reject"]))
+        self.assertRaises(KeyError,self.h.admin,f)
+        self.assertEqual(self.sent,[])
+
+    def test_expired(self):
+        self.allow("rw")
+        f = self.ask()
+        self.h.pending[ROOM] = (*self.h.pending[ROOM][:-1], 0)
+        self.h.admin(f)
+        self.assertFalse(self.sent)
+
+    def test_bad_password(self):
+        self.assertRaises(PermissionError,self.h.admin,self.form("open",secret="wrong"))
+        with self.h.db() as db:
+            self.assertFalse(db.execute("SELECT * FROM ha_open").fetchall())
+
+    def test_disconnected(self):
+        self.allow("r")
+        self.h.open = lambda: (_ for _ in ()).throw(TimeoutError())
+        self.h.refresh()
+        self.assertRaises(PermissionError,self.read)
+
+    def test_admin_account_rejected(self):
+        with patch.object(home,'connect') as connect:
+            ws=connect.return_value.__enter__.return_value
+            ws.recv.side_effect=['{"type":"auth_required"}','{"type":"auth_ok"}',
+                                 '{"type":"result","success":true,"id":1,"result":{"is_admin":true}}']
+            with self.assertRaises(PermissionError):
+                with home.session("fake"):
+                    self.fail()
+            self.assertEqual(ws.send.call_count,2)
+
+    def test_real_websocket_fake_core(self):
+        from websockets.sync.server import serve
+        actions=[]
+        def handler(ws):
+            ws.send('{"type":"auth_required"}')
+            if json.loads(ws.recv())!={"type":"auth","access_token":"fake"}:
+                return
+            ws.send('{"type":"auth_ok"}')
+            for data in ws:
+                req=json.loads(data)
+                if req["type"]=="call_service":
+                    actions.append(req)
+                result={"auth/current_user":{"id":"test","is_admin":False},
+                        "config/entity_registry/list":[dict(entity_id=LIGHT,id="123",platform="test",
+                                                            device_id="device",unique_id="abc")],
+                        "get_states":[dict(entity_id=LIGHT,attributes={},state="on")],
+                        "call_service":{}}[req["type"]]
+                ws.send(json.dumps(dict(type="result",id=req["id"],success=True,result=result)))
+        with serve(handler,"127.0.0.1",0) as server:
+            t=threading.Thread(target=server.serve_forever,daemon=True)
+            t.start()
+            real=home.connect
+            url="ws://127.0.0.1:%d/api/websocket"%server.socket.getsockname()[1]
+            try:
+                with patch.object(home,"connect",lambda target,**opts:real(url,**opts)):
+                    with home.session("fake") as (items,send):
+                        e=next(iter(items.values()))
+                        self.assertEqual(e.state,"on")
+                        send(e,"off")
+                        self.assertRaises(PermissionError,send,e,"toggle")
+            finally:
+                server.shutdown()
+                t.join()
+        self.assertEqual(len(actions),1)
+        self.assertEqual(actions[0]["target"],{"entity_id":LIGHT})
+        self.assertEqual(actions[0]["service"],"turn_off")

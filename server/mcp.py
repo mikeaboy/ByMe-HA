@@ -286,6 +286,13 @@ class Probe:
             return dict(id=sid,refreshBefore=iso(refresh_deadline(now, expires)),cursor=None,truncated=False)
         if method=="tools/list":
             extra=[]
+            if self.private and getattr(self, "home", None):
+                for name, description, keys in (
+                    ("ha_list_entities", "List only this resident's allowed HA entities.", ()),
+                    ("ha_get_state", "Read an allowed HA state and snapshot age.", ("entity_id",)),
+                    ("ha_request_light", "Ask owner in HA to approve one light action (on or off). Pending does not mean executed. Do not retry.", ("entity_id","action"))):
+                    extra.append(dict(name=name, description=description, inputSchema=schema(*keys),
+                                      annotations={"readOnlyHint":name!="ha_request_light","openWorldHint":True}))
             if self.private and hasattr(self,"store"):
                 extra.append(dict(name="update_task",description="For an assigned private task use its event id. State check (empty note) before acting, working for progress, waiting for one specific owner approval (up to 500 characters), done for the result or failed (up to 2000 characters). Stop on cancellation or waiting. No secrets or private reasoning.",
                     inputSchema=schema("id","state","note"),annotations={"readOnlyHint":False,"openWorldHint":False,"destructiveHint":False}))
@@ -302,6 +309,13 @@ class Probe:
                   "destructiveHint":False,"idempotentHint":True,"openWorldHint":False})]}
         if method=="tools/call":
             a=p["arguments"]
+            if self.private and getattr(self, "home", None) and p["name"] in (
+                    "ha_list_entities", "ha_get_state", "ha_request_light"):
+                try:
+                    data = self.home.request(self.room, self.guard, p["name"], a)
+                    return dict(content=[dict(type="text", text=json.dumps(data, ensure_ascii=False))])
+                except Exception:
+                    return dict(isError=True, content=[dict(type="text", text="Unavailable or not permitted.")])
             attachment=None
             if p["name"] in ("send_image","send_file"):
                 attachment=media.inbound(p["name"],a)
@@ -881,6 +895,8 @@ class Handler(GateHTTP,BaseHTTPRequestHandler):
             app=Probe(self.server.path,self.server.transport,getattr(self.server,"archive",None))
             try:
                 if app.private:
+                    app.guard = self.server.guard
+                    app.home = getattr(app.guard, "home", None)
                     app.store=self.server.path.parents[2]/"messages.sqlite"
                     app.room="direct:"+self.server.guard.prefix.split("/")[-1]
                 result=app.rpc(req["method"],req.get("params",{}))

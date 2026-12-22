@@ -35,6 +35,16 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
     csrf = secrets.token_hex(32)
     enabled = bool(devices and host and not imported)
 
+    home = getattr(getattr(sync, "directory", None), "home", None) if enabled else None
+
+    def home_panel():
+        if not home:
+            return "<h2>智慧家庭權限</h2><p>未啟用。請參閱商店說明設定專用帳號與管理密碼。</p>"
+        try:
+            return home.render(csrf, sync.directory.snapshot()["cards"])
+        except Exception:
+            return "<p>無法載入設備權限，請檢查服務。</p>"
+
     def button(action, label, password=False):
         field = ('<label>清除專用密碼 <input required type="password" name="password" '
                  'autocomplete="off" maxlength="64"></label><br>') if password else ''
@@ -71,7 +81,7 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
             return "<p>Mac 測試入口未啟用。須關閉匯入預覽並設定 mac_test_host。</p>"
         origin = escape(socket.gethostname().replace("_","-"))
         lines = [f'<p>手機版　<a target="_blank" rel="noreferrer" href="https://{escape(host)}/mobile/">開啟 ByMe 手機版</a><br>手機網址　https://{escape(host)}/mobile/<br>Mac 網址　https://{escape(host)}<br>Tunnel 內部目的地　http://{origin}:8100</p>',
-                 "<p>Mac v0.8.0 以上已配對時會自動重連，無需重發配對碼。僅限合成資料，配對後可讀寫全部測試房間。</p>",note,
+                 "<p>Mac v0.8.0 以上已配對時會自動重連，無需重發配對碼。僅限合成資料，配對後可查看全部測試房間，僅屋主可管理。</p>",note,
                  naming("invite"),"<h3>已配對裝置</h3>"]
         paired=devices.paired()
         for device,name,place,stamp,kind,ip,location in paired:
@@ -143,6 +153,14 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                 return self.send_error(403)
             name=fields.get("name",[""])[0]
             place=fields.get("place",[""])[0]
+            if action.startswith("ha-"):
+                if not home:
+                    return self.send_error(403)
+                try:
+                    message = home.admin(fields)
+                except Exception:
+                    return self.render("", home_note="操作未完成，請檢查密碼、權限與同步狀態並重新整理。")
+                return self.render("", home_note=message)
             if action=="invite":
                 try:code = devices.invite(name,place,fields.get("readonly")==["1"])
                 except ValueError:return self.render("<p>名稱與備註各限 32 個可顯示字元。</p>")
@@ -168,7 +186,7 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
         def do_GET(self):
             self.render("")
 
-        def render(self, result, cleanup_result=""):
+        def render(self, result, cleanup_result="", home_note=""):
             if self.client_address[0] != SUPERVISOR:
                 self.send_error(403)
                 return
@@ -207,12 +225,13 @@ background:#f3f6f5;color:#143f41}}article{{background:white;padding:1.5em;border
 .naming{{display:grid;gap:.65em;padding:.8em 0}}.naming input{{box-sizing:border-box;width:100%;font:inherit;padding:.55em;margin-top:.25em;border-radius:.45em;border:1px solid #aec8c6}}
 .device{{border-top:1px solid #c3dad8;padding:1em 0;overflow-wrap:anywhere}}.device summary{{cursor:pointer;color:#156461}}.device>form button{{color:#9c3026;background:white;border:1px solid #e6c4bf;border-radius:.5em;margin-top:.8em}}
 select{{max-width:100%;font:inherit;padding:.5em}}button{{font:inherit;padding:.6em;margin:.2em 0}}code{{overflow-wrap:anywhere;user-select:all}}p{{line-height:1.65;overflow-wrap:anywhere}}a{{color:#156461}}small{{color:#7e5028}}</style>
-<article><small>HA 商店安裝 · 0.8.0-dev.47</small><h1>ByMe Server</h1>
+<article><small>HA 商店安裝 · 0.8.0-dev.48</small><h1>ByMe Server</h1>
 <p>訊息服務　{chat}</p><p>本機測試 MCP 端點（{len(active)} 戶）　{auth}</p>
 <h2>手機與 Mac 連線</h2>{controls(result)}
+<div id="home"><strong>{escape(home_note)}</strong>{home_panel()}</div>
 {cleanup_controls(files,cleanup_result)}
 <h2>加密副本</h2><p>{note}</p><p>移轉副本不派送訊息。</p>
-<p>版本更新　由 HA 應用程式商店管理</p><hr><p>{'已載入住戶副本至本機隔離路由；外部訊息派送及 Tunnel 尚未啟用。' if imported else '新住戶可在私聊中設定 MCP 訂閱。已訂閱的成員可收到新版私訊與群聊，不控制智慧家庭設備。'}</p>
+<p>版本更新　由 HA 應用程式商店管理</p><hr><p>{'已載入住戶副本至本機隔離路由；外部訊息派送及 Tunnel 尚未啟用。' if imported else '新住戶可在私聊中設定 MCP 訂閱。已訂閱的成員可收到新版私訊與群聊。智慧家庭另行授權。'}</p>
 <a href="./">重新檢查服務狀態</a></article></html>""".encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")

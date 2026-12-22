@@ -12,3 +12,15 @@
 | notify_user | 主動通知 | 僅聊天權限停用 |
 
 驗收時使用兩戶合成資料。先確認原住戶讀取並回覆成功，再驗證另一住戶不能越權讀取相同事件。逾時先核對既有回覆，避免重複執行。
+
+## 智慧家庭工具
+
+選填的智慧家庭功能啟用後，只有住戶專屬通道列出下列工具。住戶身分由已驗證的通道提供，參數不能指定住戶。權限檢查見[設備授權](../operations/SECURITY.md)。
+
+| 工具 | 參數 | 結果 |
+| --- | --- | --- |
+| ha_list_entities | 空物件 | 可用實體的 entity_id、read、request |
+| ha_get_state | entity_id | 經篩選的 state 及快照 age_seconds，不提供原始屬性 |
+| ha_request_light | entity_id、action（on 或 off） | pending_owner_approval 僅表示等待核准。不可宣稱操作成功或自動重送 |
+
+未知、離線與拒絕統一回傳工具錯誤。未提供任意 service、區域控制、歷史查詢或自動核准。

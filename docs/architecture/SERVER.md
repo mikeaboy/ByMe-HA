@@ -9,3 +9,7 @@
 | [MCP](../../server/mcp.py) | 訂閱、事件、工具與回覆驗證 | 住戶未讀或回覆遭拒 |
 
 管理面由 HA Ingress 提供。裝置端透過 [HTTP](../api/API_SPEC.md) 讀寫，住戶端透過 [事件](../api/EVENTS.md) 接收通知。資料如何對應見[核心資料模型](DATABASE.md)。
+
+## 智慧家庭
+
+[Home](../../server/home.py) 在同一個 ByMe Server 程序內處理設備同步、授權與稽核。私有 MCP 能讀取授權狀態及提出燈具申請。只有 Ingress 的單次核准流程能呼叫燈具服務。[操作限制](../operations/SECURITY.md)
