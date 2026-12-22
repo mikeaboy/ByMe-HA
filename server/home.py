@@ -3,7 +3,10 @@ from contextlib import contextmanager, closing
 from dataclasses import dataclass
 from hashlib import sha256
 import asyncio
+import html
 import ssl
+import socket
+from websockets.exceptions import InvalidStatus, InvalidHandshake
 import json
 import math
 import re
@@ -96,19 +99,59 @@ def catalog(registry, states, source):
     return result
 
 
+STAGES = ("本機憑證", "DNS、TLS 與 WSS 握手", "HA 交握", "Token 驗證",
+          "帳號權限", "實體登錄", "設備狀態", "清單分類", "權限庫同步")
+
+
+class SyncFailure(PermissionError):
+    pass
+
+
+def diagnosis(step, exc):
+    # Never display raw exceptions, server messages, response bodies or headers.
+    if isinstance(exc, SyncFailure):
+        return exc.args[0]
+    if isinstance(exc, socket.gaierror):
+        return "DNS · 無法解析 Core 主機，請核對主機名及 App DNS。"
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return "TLS_CERT · 憑證驗證失敗，請查主機名、憑證鏈與系統時間。"
+    if isinstance(exc, ssl.SSLError):
+        return "TLS · 請確認目標埠支援 TLS。"
+    if isinstance(exc, InvalidStatus):
+        status = exc.response.status_code
+        if 300 <= status < 400:
+            return "WSS_REDIRECT · 入口要求轉址，請確認 Core 直連網址。"
+        if status in (401, 403):
+            return "WSS_DENIED · WebSocket 升級遭拒，請檢查代理存取規則。"
+        return "WSS_HTTP · 入口未接受 WebSocket，請檢查 /api/websocket 路由。"
+    if isinstance(exc, InvalidHandshake):
+        return "WSS_HANDSHAKE · 請檢查代理是否允許 WebSocket 升級。"
+    if isinstance(exc, TimeoutError):
+        return "TIMEOUT · 此步驟逾時，請核對網路與 Core 負載。"
+    if isinstance(exc, ConnectionRefusedError):
+        return "REFUSED · 連線遭拒，請檢查主機及連接埠。"
+    return ("LOCAL_KEY", "WSS", "HA_HELLO", "AUTH", "ACCOUNT", "REGISTRY",
+            "STATES", "CATALOG", "STORAGE")[step] + " · 此步驟未完成，請核對服務狀態及版本。"
+
+
 @contextmanager
-def session(token, url):
+def session(token, url, progress=lambda n: None):
+    progress(1)
     if not url.startswith("wss://"):
         raise PermissionError()
     with connect(url, ssl=ssl.create_default_context(), proxy=None, open_timeout=4,
                  close_timeout=1, max_size=16*1024*1024) as ws:
         def receive(expected):
             reply = json.loads(ws.recv(timeout=5))
+            if expected == "auth_ok" and reply.get("type") == "auth_invalid":
+                raise SyncFailure("AUTH_INVALID · HA 拒絕權杖，請核對專用帳號與權杖是否仍有效。")
             if reply.get("type") != expected:
                 raise PermissionError()
             return reply
 
+        progress(2)
         receive("auth_required")
+        progress(3)
         ws.send(json.dumps(dict(type="auth", access_token=token)))
         receive("auth_ok")
         seq = 0
@@ -118,14 +161,32 @@ def session(token, url):
             seq += 1
             ws.send(json.dumps(dict(type=method, id=seq, **payload)))
             reply = receive("result")
+            if reply.get("id") == seq and reply.get("success") is False:
+                code = (reply.get("error") or {}).get("code")
+                if code == "unauthorized":
+                    raise SyncFailure("HA_DENIED · 帳號無此查詢權限，請勿改用管理員權杖。")
+                if code == "unknown_command":
+                    raise SyncFailure("HA_COMMAND · Core 不支援此查詢，請核對版本。")
             if reply.get("id") != seq or reply.get("success") is not True:
                 raise PermissionError()
             return reply["result"]
 
+        progress(4)
         user = call("auth/current_user")
-        if user.get("is_admin") is not False or user.get("is_owner"):
+        if user.get("is_admin") or user.get("is_owner"):
+            raise SyncFailure("ADMIN_BLOCKED · 請使用非管理員專用帳號。")
+        if user.get("is_admin") is not False or not user.get("id"):
             raise PermissionError()
-        items = catalog(call("config/entity_registry/list"), call("get_states"), digest(token, user["id"]))
+        progress(5)
+        registry = call("config/entity_registry/list")
+        if not isinstance(registry, list):
+            raise ValueError()
+        progress(6)
+        states = call("get_states")
+        if not isinstance(states, list):
+            raise ValueError()
+        progress(7)
+        items = catalog(registry, states, digest(token, user["id"]))
 
         def light(entity, action):
             if entity.kind != "light" or action not in ("on", "off"):
@@ -141,6 +202,12 @@ class Home:
         self.directory = directory
         self.credentials = credentials
         self.open = lambda: connector(credentials.token(), credentials.url)
+        self.connector = connector
+        self.last_ok = self.attempt = None
+        self.step = -1
+        self.failure = ""
+        self.manual = False
+        self.cooldown = 0
         self.lock = threading.RLock()
         self.sync = threading.Lock()
         self.items = {}
@@ -206,23 +273,71 @@ class Home:
                 if self.credentials.empty():
                     return
                 revision = self.revision
+                self.attempt = time.time()
+                self.step, self.failure = 0, ""
+
+            def progress(n):
+                with self.lock:
+                    if revision != self.revision:
+                        raise PermissionError()
+                    self.step = n
+
             try:
-                with self.open() as (items, _):
-                    with self.lock, self.db() as db:
-                        if revision != self.revision:
-                            return
-                        if self.items.keys() != items.keys():
-                            self.invalidate()
+                if self.connector is session:
+                    connection = session(self.credentials.token(), self.credentials.url, progress)
+                else:
+                    connection = self.open()
+                with connection as (items, _):
+                    progress(8)
+                with self.lock:
+                    progress(8)
+                    with self.db() as db:
                         for k, in db.execute("SELECT k FROM ha_open").fetchall():
                             if k not in items:
                                 db.execute("DELETE FROM ha_open WHERE k=?", (k,))
                                 self.record(db, "-", k[:10], "設備異動，撤銷")
-                        self.items = items
-                        self.updated = time.monotonic()
-            except Exception:
+                    if self.items.keys() != items.keys():
+                        self.invalidate()
+                    self.items = items
+                    self.updated = time.monotonic()
+                    self.last_ok = time.time()
+                    self.step = len(STAGES)
+            except Exception as exc:
                 with self.lock:
+                    if revision != self.revision:
+                        if self.step >= 0:
+                            self.failure = "CHANGED · 設定已變更，請重新同步。"
+                        return
+                    self.failure = diagnosis(self.step, exc)
                     self.updated = 0
                     self.invalidate()
+
+    def manual_refresh(self):
+        try:
+            self.refresh()
+        finally:
+            with self.lock:
+                self.manual = False
+
+    def diagnostics(self, csrf):
+        def stamp(value):
+            return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(value)) if value else "本次啟動尚無紀錄"
+        lines = ["<h3>連線診斷</h3>", f"<p>最近嘗試　{stamp(self.attempt)}<br>最近成功　{stamp(self.last_ok)}</p><ol>"]
+        for i, label in enumerate(STAGES):
+            status = "通過" if i < self.step else "待檢查"
+            if i == self.step:
+                status = "失敗" if self.failure else "進行中"
+            lines.append(f"<li>{label}　{status}</li>")
+        lines.append("</ol>")
+        if self.failure:
+            lines.append("<strong>"+html.escape(self.failure)+"</strong>")
+        elif self.step == len(STAGES) and not self.items:
+            lines.append("<p>EMPTY · HA 已回應，但未傳回任何實體狀態。</p>")
+        lines.append(f'<form method="post" action="./#home"><input type="hidden" name="csrf" value="{csrf}">'
+                     f'<input type="hidden" name="revision" value="{self.revision}">'
+                     '<button name="action" value="ha-refresh">立即重新同步</button> '
+                     f'<a href="./?sync={time.monotonic_ns()}#home">重新整理結果</a></form>')
+        return "".join(lines)
 
     def watch(self, stop):
         while not stop.is_set():
@@ -275,6 +390,8 @@ class Home:
             return {"status": "pending_owner_approval", "expires_in": 60}
 
     def clear_permissions(self):
+        self.step, self.failure = -1, ""
+        self.last_ok = self.attempt = None
         self.invalidate()
         self.updated = 0
         self.items = {}
@@ -297,6 +414,13 @@ class Home:
             now = time.monotonic()
             if now < self.retry or one("revision") != self.revision:
                 raise PermissionError()
+            if action == "ha-refresh":
+                if self.manual or self.sync.locked() or now < self.cooldown:
+                    return "同步中或剛剛已要求同步，請重新整理結果。"
+                self.manual = True
+                self.cooldown = now + 10
+                threading.Thread(target=self.manual_refresh, daemon=True).start()
+                return "已開始同步，請稍後重新整理結果。"
             if action == "ha-reset" and one("secret") == "RESET":
                 # Only recover a broken pair. Valid credentials always require password.
                 try:
@@ -404,10 +528,10 @@ class Home:
             try:
                 self.credentials.token()
             except Exception:
-                return prefix + "<p>無法解密，已停止設備操作。請先核對原主機及屋主 ID。如需清除憑證和權限，請先撤銷舊權杖，再於密碼欄輸入 RESET。</p>"+form({}, [("reset","清除損壞的憑證與權限")])
+                return prefix + "<p>LOCAL_KEY · 無法解密，已停止設備操作。請先核對原主機及屋主 ID。如需清除憑證和權限，請先撤銷舊權杖，再於密碼欄輸入 RESET。</p>"+form({}, [("reset","清除損壞的憑證與權限")])
             opened = {k for k, in db.execute("SELECT k FROM ha_open")}
             status = "清單已同步" if self.fresh() else "同步尚未完成或失效，禁止讀取與控制"
-            out = ['<section>'+prefix, status,
+            out = ['<section>'+prefix, status, self.diagnostics(csrf),
                    '<p>每分鐘同步，重新整理頁面查看。開放後再逐戶設定。控制僅能申請燈具開關，須於 60 秒內核准。變更權限會取消所有待核准請求。</p>',
                    form({}, [("stop","緊急撤銷全部授權")])]
             for room, (rid,key,_,op,until) in self.pending.items():

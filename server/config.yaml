@@ -1,7 +1,7 @@
 name: ByMe Server
 slug: byme_server
 description: 支援逐戶授權的 AI 私訊訂閱，測試版。
-version: "0.8.0-dev.50"
+version: "0.8.0-dev.51"
 arch: [aarch64]
 startup: application
 boot: manual

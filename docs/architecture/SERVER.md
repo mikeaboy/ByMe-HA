@@ -21,3 +21,7 @@
 每次 WSS 工作階段由呼叫端執行緒透過 asyncio.Runner 管理獨立事件迴圈。同步流程依序執行握手、驗證、查詢與關閉。禁止跟隨轉址，連線異常不自動重送控制指令。這項調整只影響 App 到 HA Core 的連線。
 
 從 repo 根目錄執行 `python -m unittest discover -s tests -p test_home_wss.py` 重跑本機 TLS 測試。需安裝 OpenSSL 命令列工具，僅使用臨時憑證與回送位址。
+
+### 智慧家庭同步診斷（dev.51）
+
+Ingress 管理頁透過 POST ha-refresh 觸發既有同步流程，沿用擁有者、CSRF 與版本檢查，手動請求間隔至少 10 秒。手動和定期同步共用互斥鎖。進度與 UTC 時間只保存在記憶體，診斷使用固定訊息，不回傳例外原文或 HA 回應內容。重新整理結果只執行 GET。
