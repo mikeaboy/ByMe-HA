@@ -17,7 +17,9 @@
 
 [維運與介面文件](https://github.com/mikeaboy/ByMe-HA/blob/main/docs/README.md)
 
-## 智慧家庭權限 · dev.49 自動解密
+## 智慧家庭權限 · dev.50
+
+從 dev.49 升級時保留原本的屋主 ID、TLS 主機與加密憑證。更新後重新整理管理頁，確認設備清單可同步，再用已授權住戶讀取測試狀態。Core 的 WSS 入口必須直接提供 /api/websocket，遇到 HTTP 轉址會停止連線。若操作結果不明，先在 HA 核對設備狀態，請勿直接重送。
 
 **從 dev.48 升級**　若曾填過 home_token，請先在 HA 撤銷舊權杖，清空舊版 home_token、home_password 並儲存。已升級者也請撤銷並換發。舊設定、匯出檔和舊備份不會由新版抹除。新版不讀取舊值進行連線，勿重新使用舊密碼。
 

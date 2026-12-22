@@ -2,6 +2,7 @@
 from contextlib import contextmanager, closing
 from dataclasses import dataclass
 from hashlib import sha256
+import asyncio
 import ssl
 import json
 import math
@@ -11,7 +12,32 @@ import sqlite3
 import threading
 import time
 
-from websockets.sync.client import connect
+from websockets.asyncio.client import connect as AsyncConnect
+
+
+class DirectConnect(AsyncConnect):
+    """Never forward a Core connection to a redirect destination."""
+    def process_redirect(self, exc):
+        return exc
+
+
+@contextmanager
+def connect(url, **kwargs):
+    """Keep one event loop per WSS session on the calling worker thread."""
+    with asyncio.Runner() as runner:
+        async def start():
+            return await DirectConnect(url, **kwargs)
+        ws = runner.run(start())
+        class Channel:
+            def send(self, message):
+                runner.run(ws.send(message))
+
+            def recv(self, timeout):
+                return runner.run(asyncio.wait_for(ws.recv(), timeout))
+        try:
+            yield Channel()
+        finally:
+            runner.run(ws.close())
 
 
 def digest(*values):
