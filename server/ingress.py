@@ -131,14 +131,15 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                 return self.send_error(403)
             lengths = self.headers.get_all("Content-Length", [])
             if (self.headers.get_all("Transfer-Encoding") or len(lengths)!=1 or
-                    not re.fullmatch("[0-9]{1,4}",lengths[0]) or int(lengths[0])>4096 or
+                    not re.fullmatch("[0-9]{1,7}",lengths[0]) or int(lengths[0])>1048576 or
                     self.headers.get_content_type()!="application/x-www-form-urlencoded"):
                 return self.send_error(400)
             fields = parse_qs(self.rfile.read(int(lengths[0])).decode("ascii","replace"))
             if fields.get("csrf") != [csrf] or len(fields.get("action",[]))!=1:
                 return self.send_error(403)
             action = fields["action"][0]
-            if int(lengths[0])>999 and action!="ha-create":
+            limit = {"ha-grants": 1048576, "ha-template": 1048576, "ha-template-delete": 1048576, "ha-create": 4096}.get(action, 999)
+            if int(lengths[0]) > limit:
                 return self.send_error(400)
             if cleanup and action in ("review","remove") and len(fields.get("selection",[]))==1:
                 selection = fields["selection"][0]

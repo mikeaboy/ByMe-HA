@@ -1,6 +1,7 @@
 """Opt-in HA catalog. Only the Ingress approval path may issue a service call."""
 from contextlib import contextmanager, closing
 from dataclasses import dataclass
+from .appliance_actions import actions, describe, manual
 from hashlib import sha256
 import asyncio
 import html
@@ -54,6 +55,7 @@ class Entity:
     name: str
     kind: str
     state: str
+    device_class: str | None = None
 
     @property
     def available(self):
@@ -93,9 +95,13 @@ def catalog(registry, states, source):
                             state = str(float(raw)) + (unit if unit in ("°C", "°F", "%", "K") else "")
                     except (ValueError, TypeError, OverflowError):
                         pass
+        if kind in ("sensitive", "blocked"):
+            raw = item.get("state")
+            if isinstance(raw, str) and raw not in ("unknown", "unavailable"):
+                state = raw
         key = digest(source, eid, kind, device_class, *[row.get(k) for k in
                      ("id", "device_id", "config_entry_id", "platform", "unique_id")])
-        result[key] = Entity(key, eid, name, kind, state)
+        result[key] = Entity(key, eid, name, kind, state, device_class)
     return result
 
 
@@ -188,13 +194,14 @@ def session(token, url, progress=lambda n: None):
         progress(7)
         items = catalog(registry, states, digest(token, user["id"]))
 
-        def light(entity, action):
-            if entity.kind != "light" or action not in ("on", "off"):
+        def control(entity, action):
+            if action not in actions(entity) or items.get(entity.key) != entity or not entity.state:
                 raise PermissionError()
-            call("call_service", domain="light", service="turn_"+action,
+            service, _ = actions(entity)[action]
+            call("call_service", domain=entity.eid.partition(".")[0], service=service,
                  target={"entity_id": entity.eid}, service_data={})
 
-        yield items, light
+        yield items, control
 
 
 class Home:
@@ -218,6 +225,7 @@ class Home:
         self.path = directory.path
         with self.db() as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS ha_templates(name TEXT PRIMARY KEY, modes TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS ha_open(k TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS ha_grants(k TEXT, room TEXT, binding TEXT,
                     mode TEXT, PRIMARY KEY(k,room));
@@ -369,19 +377,23 @@ class Home:
             for key, mode in db.execute("""SELECT k,mode FROM ha_grants JOIN ha_open USING(k)
                                          WHERE room=? AND binding=?""", (room, binding)):
                 e = self.items.get(key)
-                if e and e.available:
+                if e and (e.state or "w" in mode):
                     visible[e.eid] = (e, mode)
             if name == "ha_list_entities" and args == {} and binding:
                 self.record(db, room, "-", "清單")
-                return [{"entity_id": eid, "read": "r" in mode, "request": "w" in mode}
-                        for eid, (_, mode) in visible.items()]
+                return [{"entity_id": eid, "read": "r" in mode, "request": "w" in mode,
+                         "actions": list(actions(e)) if "w" in mode and e.state else []}
+                        for eid, (e, mode) in visible.items()]
             e, mode = visible[args["entity_id"]]
-            if name == "ha_get_state" and set(args) == {"entity_id"} and "r" in mode:
+            if name == "ha_get_state" and set(args) == {"entity_id"} and "r" in mode and e.state:
                 self.record(db, room, e.eid, "讀取")
                 return {"state": e.state, "age_seconds": int(time.monotonic()-self.updated)}
             now = time.monotonic()
-            if (name != "ha_request_light" or set(args) != {"entity_id", "action"}
-                    or "w" not in mode or e.kind != "light" or args["action"] not in ("on", "off")
+            op = args.get("action")
+            legacy = name == "ha_request_light" and e.kind == "light" and op in ("on", "off")
+            if (not (legacy or name == "ha_request_control") or set(args) != {"entity_id", "action"}
+                    or "w" not in mode or not isinstance(op, str)
+                    or not (manual(op) or (e.state and op in actions(e)))
                     or now < self.next_request.get(room, 0)):
                 raise PermissionError()
             self.next_request[room] = now+60
@@ -398,12 +410,52 @@ class Home:
         with self.db() as db:
             db.execute("DELETE FROM ha_open")
             db.execute("DELETE FROM ha_grants")
+            db.execute("DELETE FROM ha_templates")
             self.record(db, "-", "-", "重設設備憑證與權限")
 
     def forget(self):
         self.clear_permissions()
         self.credentials.remove()
         return "已移除本機憑證與授權。請另至 HA 撤銷該權杖。"
+
+    def save_grants(self, room, binding, fields, template=None):
+        # Caller holds the policy lock and has checked the form revision.
+        read = set(fields.get("r", []))
+        write = set(fields.get("w", []))
+        requested = {k: ("r" if k in read else "") + ("w" if k in write else "")
+                     for k in read | write}
+        fresh = self.fresh()
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not binding or binding != self.identity(db, room):
+                raise PermissionError()
+            previous = dict(db.execute("SELECT k,mode FROM ha_grants WHERE room=? AND binding=?",
+                                       (room, binding)))
+            for key, mode in requested.items():
+                e = self.items.get(key)
+                if not e:
+                    raise PermissionError()
+                if not fresh and set(mode) - set(previous.get(key, "")):
+                    raise PermissionError()
+            if template is not None:
+                name = template.strip()
+                if not name or not name.isprintable() or len(name) > 32 or not requested:
+                    return "請勾選至少一項權限，並輸入 1 至 32 字的範本名稱。"
+                saved = db.execute("INSERT OR IGNORE INTO ha_templates VALUES(?,?)",
+                                   (name, json.dumps(requested))).rowcount
+                return "已新增範本，住戶權限未變更。" if saved else "同名範本已存在，請換一個名稱。"
+            if previous == requested:
+                return "權限沒有變更。"
+            db.execute("DELETE FROM ha_grants WHERE room=?", (room,))
+            for key, mode in requested.items():
+                db.execute("INSERT OR IGNORE INTO ha_open VALUES(?)", (key,))
+                db.execute("INSERT INTO ha_grants VALUES(?,?,?,?)", (key, room, binding, mode))
+            for key in previous.keys() | requested.keys():
+                if previous.get(key) != requested.get(key):
+                    entity = self.items.get(key)
+                    self.record(db, room, entity.eid if entity else "-", "權限 " + requested.get(key, "撤銷"))
+        self.invalidate()
+        return f"已儲存此住戶的家電權限，共 {len(requested)} 項。"
 
     def admin(self, fields):
         def one(k):
@@ -414,6 +466,16 @@ class Home:
             now = time.monotonic()
             if one("revision") != self.revision:
                 raise PermissionError()
+            if action == "ha-template":
+                return self.save_grants(one("room"), one("binding"), fields, one("template_name"))
+            if action == "ha-template-delete":
+                with self.db() as db:
+                    if not db.execute("DELETE FROM ha_templates WHERE name=? AND modes=?",
+                                      (one("template"), one("snapshot"))).rowcount:
+                        raise PermissionError()
+                return "已刪除範本，既有授權不變。"
+            if action == "ha-grants":
+                return self.save_grants(one("room"), one("binding"), fields)
             if action == "ha-refresh":
                 if self.manual or self.sync.locked() or now < self.cooldown:
                     return "同步中或剛剛已要求同步，請重新整理結果。"
@@ -458,6 +520,12 @@ class Home:
                     self.record(db, room, entity.eid, "拒絕" if action=="ha-reject" else "核准，待重驗 "+op)
                 if action == "ha-reject":
                     return "已拒絕。"
+                if manual(op):
+                    with self.db() as db:
+                        if time.monotonic() >= deadline or "w" not in self.mode(db,room,key,binding):
+                            raise PermissionError()
+                        self.record(db, room, entity.eid, "屋主已接手，未送出 HA 指令")
+                    return "已由屋主接手，請人工處理。ByMe 未送出設備指令。"
             else:
                 key = one("key")
                 e = self.items[key]
@@ -491,7 +559,7 @@ class Home:
             with self.open() as (live, send):
                 with self.directory.lock, self.directory.links.links[room].access, self.lock, self.db() as db:
                     if (one("revision") != self.revision or time.monotonic() >= deadline
-                            or not self.fresh() or not live[key].available or live[key].kind != "light"
+                            or not self.fresh() or not live[key].state or op not in actions(live[key])
                             or "w" not in self.mode(db, room, key, binding)):
                         raise PermissionError()
                     send(live[key], op)
@@ -522,11 +590,10 @@ class Home:
                 self.credentials.token()
             except Exception:
                 return prefix + "<p>LOCAL_KEY · 無法解密，已停止設備操作。請先核對原主機及屋主 ID。如需清除憑證和權限，請先撤銷舊權杖，再於確認欄輸入 RESET。</p>"+form({}, [("reset","清除損壞的憑證與權限")], '<input required name="secret" placeholder="輸入 RESET">')
-            opened = {k for k, in db.execute("SELECT k FROM ha_open")}
             status = "清單已同步" if self.fresh() else "同步尚未完成或失效，禁止讀取與控制"
             unbind = (
                 '<details class="device"><summary>解除 Token 綁定</summary>'
-                '<p>解除後可立即綁定新 Token。ByMe 會刪除本機 Token、設備授權與待核准請求，保留聊天紀錄。'
+                '<p>解除後可立即綁定新 Token。ByMe 會刪除本機 Token、設備授權、自訂範本與待核准請求，保留聊天紀錄。'
                 '如要讓舊 Token 失效，請另至 HA 撤銷。</p>'
                 + form({"confirm_remove": "DELETE"}, [("forget", "確認解除綁定")])
                 + '<a href="./#settings">取消</a></details>')
@@ -536,45 +603,16 @@ class Home:
             out = []
             for room, (rid,key,_,op,until) in self.pending.items():
                 if until > time.monotonic() and room in cards and key in self.items:
+                    device = self.items[key]
+                    confirm = "接手處理" if manual(op) else "允許一次"
                     out.append(f'<h3>待確認 · {escape(cards[room]["name"])} ({escape(room[-8:])})</h3>'
-                               f'<p>{escape(self.items[key].eid)} · {"開啟" if op=="on" else "關閉"}</p>'
-                               +form(dict(room=room,rid=rid),[("confirm","允許一次"),("reject","拒絕")]))
+                               f'<p>{escape(device.name)} · {escape(device.eid)}</p>'
+                               f'<p><strong>{escape(describe(device, op))}</strong></p>'
+                               '<small>請先核對設備與連動效果，操作可能影響其他設備。</small>'
+                               +form(dict(room=room,rid=rid),[("confirm",confirm),("reject","拒絕")]))
             pending = "".join(out)
-            out = ['<header><span>'+status+'</span><a href="#settings">連線設定 ›</a></header>',
-                   '<article><h2>設備清單</h2><input id="search" type="search" aria-label="搜尋設備" placeholder="搜尋名稱或實體 ID">',
-                   '<p hidden id="empty">找不到符合的設備</p>']
-            for kind,title in [("light","一般燈具"),("sensor","溫濕度 · 僅讀"),
-                               ("sensitive","高風險與隱私 · 禁止"),("blocked","未分類或不支援 · 禁止")]:
-                rows = sorted((e for e in self.items.values() if e.kind==kind),key=lambda e:e.eid)
-                out.append(f'<details class="group"><summary>{title}（{len(rows)}）</summary>')
-                for e in rows:
-                    active = e.key in opened
-                    label = "已開放" if active else "未開放" if kind in ("light","sensor") else "禁止"
-                    out.append(f'<details class="entity"><summary>{escape(e.name)} · {label}<small>{escape(e.eid)}</small></summary>')
-                    out.append('<p>變更權限會取消所有待核准請求。燈具操作須於 60 秒內逐次核准。</p>')
-                    if active:
-                        out.append(form(dict(key=e.key),[("close","停止開放")]))
-                        for room,card in cards.items():
-                            binding = self.identity(db, room)
-                            out.append(f'<p>{escape(card["name"])} · {escape(room[-8:])}</p>')
-                            if not binding:
-                                out.append("僅聊天或通道未授權")
-                                continue
-                            mode = self.mode(db,room,e.key,binding) or "none"
-                            options = [("none","禁止"),("r","讀取")]
-                            if kind=="light":
-                                options += [("w","申請控制"),("rw","讀取及申請控制")]
-                            select = '<select aria-label="住戶設備權限" name="mode">'+''.join(
-                                f'<option value="{v}" {"selected" if v==mode else ""}>{label}</option>'
-                                for v,label in options)+'</select>'
-                            out.append(form(dict(key=e.key,room=room,binding=binding),[("mode","儲存")],select))
-                    elif e.available and self.fresh():
-                        out.append(form(dict(key=e.key),[("open","加入開放清單")]))
-                    if not e.available and kind in ("light","sensor"):
-                        out.append(" · 離線或狀態未知")
-                    out.append("</details>")
-                out.append("</details>")
-            out.append('</article><article>')
+            from .appliance_view import permissions
+            out = [permissions(self, db, cards, csrf, status)]
             out.append("<details><summary>最近 20 筆紀錄 · UTC</summary>")
             for at,room,eid,op in db.execute("SELECT * FROM ha_audit ORDER BY rowid DESC LIMIT 20"):
                 out.append("<p>"+escape(f"{time.strftime('%m-%d %H:%M', time.gmtime(at))} {room[-8:]} {eid} {op}")+"</p>")

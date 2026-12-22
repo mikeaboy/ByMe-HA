@@ -103,6 +103,98 @@ class PolicyTest(unittest.TestCase):
                 self.assertRaises(PermissionError,self.h.admin,self.form("mode",key=k,mode="rw"))
         self.assertEqual(next(iter(snapshot(platform="group").values())).kind,"blocked")
 
+    def test_resident_checklist(self):
+        sensor = next(k for k,e in self.live.items() if e.kind == "sensor")
+        form = self.form("grants")
+        form["r"] = [self.key, sensor]
+        form["w"] = [self.key]
+        self.h.admin(form)
+        self.assertEqual(self.read()["state"], "off")
+        self.assertEqual(len(self.h.request(ROOM,self.guard,"ha_list_entities",{})), 2)
+        self.assertRaises(PermissionError,self.h.admin,form)
+        self.h.admin(self.form("grants", w=sensor, r=self.key))
+        self.assertRaises(PermissionError,self.h.admin,self.form("grants", binding="bad"))
+        self.assertEqual(len(self.h.request(ROOM,self.guard,"ha_list_entities",{})), 2)
+        self.assertRaises(PermissionError,self.h.admin,self.form("grants", r="missing"))
+        with self.h.db() as db:
+            binding = self.h.identity(db, OTHER)
+        self.h.admin(self.form("grants", room=OTHER, binding=binding, r=self.key))
+        self.h.admin(self.form("grants"))
+        self.assertRaises(KeyError,self.read)
+        other = self.directory.links.links[OTHER].guard
+        self.assertEqual(len(self.h.request(OTHER,other,"ha_list_entities",{})), 1)
+
+    def test_checklist_stale_and_sensitive(self):
+        blocked = next(k for k,e in self.live.items() if e.kind == "sensitive")
+        self.h.admin(self.form("grants", w=blocked))
+        self.h.admin(self.form("grants", r=blocked))
+        state = self.h.request(ROOM,self.guard,"ha_get_state",{"entity_id":self.live[blocked].eid})
+        self.assertEqual(state["state"], self.live[blocked].state)
+        self.h.admin(self.form("grants", r=self.key))
+        self.h.updated = 0
+        self.assertRaises(PermissionError,self.h.admin,self.form("grants", w=self.key))
+        self.h.admin(self.form("grants"))
+        with self.h.db() as db:
+            self.assertFalse(db.execute("SELECT * FROM ha_grants").fetchall())
+
+    def test_template_is_not_a_grant(self):
+        template = self.form("template",template_name="客廳",r=self.key,w=self.key)
+        self.h.admin(template)
+        self.assertRaises(KeyError,self.read)
+        self.assertIn("同名",self.h.admin(template))
+        with self.h.db() as db:
+            modes, = db.execute("SELECT modes FROM ha_templates").fetchone()
+        self.assertEqual(json.loads(modes),{self.key:"rw"})
+        self.assertIn('<option value="客廳"',self.h.render("csrf",self.cards))
+        self.h.admin(self.form("grants",r=self.key))
+        self.h.admin(self.form("template-delete",template="客廳",snapshot=modes))
+        self.assertNotIn('<option value="客廳"',self.h.render("csrf",self.cards))
+        self.assertEqual(self.read()["state"],"off")
+
+    def test_control_requires_specific_permission_and_approval(self):
+        lock = next(e for e in self.live.values() if e.eid == "lock.door")
+        self.h.admin(self.form("grants", r=lock.key))
+        args = dict(entity_id=lock.eid, action="unlock")
+        request = lambda data: self.h.request(ROOM,self.guard,"ha_request_control",data)
+        self.assertRaises(PermissionError,request,args)
+        self.h.admin(self.form("grants", w=lock.key))
+        for invalid in (dict(args, area_id="all"),dict(args,action="switch.turn_on"),dict(args,action="on")):
+            self.assertRaises(PermissionError,request,invalid)
+        self.assertIn("unlock",self.h.request(ROOM,self.guard,"ha_list_entities",{})[0]["actions"])
+        self.assertEqual(request(args)["status"],"pending_owner_approval")
+        self.assertFalse(self.sent)
+        self.assertIn("解鎖 · lock.unlock", self.h.render("csrf",self.cards))
+        confirm = self.form("confirm",rid=self.h.pending[ROOM][0])
+        self.h.admin(confirm)
+        self.assertEqual(self.sent,[("lock.door","unlock")])
+        self.assertRaises(KeyError,self.h.admin,confirm)
+
+    def test_sensor_manual_request(self):
+        sensor = next(e for e in self.live.values() if e.kind == "sensor")
+        self.h.admin(self.form("grants",w=sensor.key))
+        data = dict(entity_id=sensor.eid,action="on")
+        self.assertRaises(PermissionError,self.h.request,ROOM,self.guard,"ha_request_control",data)
+        data["action"] = "manual:校正感測器"
+        self.h.request(ROOM,self.guard,"ha_request_control",data)
+        self.assertIn("接手處理",self.h.render("csrf",self.cards))
+        result = self.h.admin(self.form("confirm",rid=self.h.pending[ROOM][0]))
+        self.assertIn("未送出",result)
+        self.assertFalse(self.sent)
+
+    def test_all_category_template(self):
+        fields = self.form("template",template_name="全屋")
+        fields["w"] = list(self.live)
+        self.h.admin(fields)
+        with self.h.db() as db:
+            modes = json.loads(db.execute("SELECT modes FROM ha_templates").fetchone()[0])
+        self.assertEqual(modes,{k:"w" for k in self.live})
+        self.assertEqual(self.h.request(ROOM,self.guard,"ha_list_entities",{}),[])
+        fields["action"] = ["ha-grants"]
+        self.h.admin(fields)
+        result = self.h.request(ROOM,self.guard,"ha_list_entities",{})
+        self.assertEqual(len(result),len(self.live))
+        self.assertTrue(all(row["request"] and not row["read"] for row in result))
+
     def test_single_use(self):
         self.allow("w")
         self.assertRaises(PermissionError,self.read)
@@ -174,6 +266,7 @@ class PolicyTest(unittest.TestCase):
         self.addCleanup(p.db.close)
         self.assertNotIn("ha_get_state",[x["name"] for x in p.rpc("tools/list",{})["tools"]])
         p.home,p.room,p.guard=self.h,ROOM,self.guard
+        self.assertIn("ha_request_control",[x["name"] for x in p.rpc("tools/list",{})["tools"]])
         self.assertIn("ha_get_state",[x["name"] for x in p.rpc("tools/list",{})["tools"]])
         args=dict(name="ha_get_state",arguments=dict(entity_id=LIGHT))
         self.assertTrue(p.rpc("tools/call",args)["isError"])
@@ -198,10 +291,12 @@ class PolicyTest(unittest.TestCase):
                     self.assertIn("&lt;svg&gt;",page)
                     for target in ("overview", "people", "home", "devices", "settings"):
                         self.assertEqual(page.count(f'<section id="{target}"'), 1)
-                    self.assertIn('id="search"', page)
+                    self.assertIn('type="search"', page)
+                    self.assertIn("溫度感測器", page)
+                    self.assertNotIn("加入開放清單", page)
                     self.assertIn('<script nonce="', page)
                     self.assertNotIn(SECRET,page)
-                    f=self.form("open")
+                    f=self.form("grants",r=self.key)
                     with self.assertRaises(HTTPError) as ex:
                         urlopen(url,urlencode(f,doseq=True).encode())
                     self.assertEqual(ex.exception.code,403)
@@ -210,7 +305,7 @@ class PolicyTest(unittest.TestCase):
                         urlopen(public,urlencode(f,doseq=True).encode())
                     self.assertEqual(ex.exception.code,403)
                     result=urlopen(url,urlencode(f,doseq=True).encode()).read().decode()
-                    self.assertIn("停止開放",result)
+                    self.assertIn("已授權 1 項",result)
                 finally:
                     app.shutdown()
                     t.join()

@@ -19,8 +19,9 @@
 
 | 工具 | 參數 | 結果 |
 | --- | --- | --- |
-| ha_list_entities | 空物件 | 可用實體的 entity_id、read、request |
+| ha_list_entities | 空物件 | 可用實體的 entity_id、read、request、actions（可申請動作代號） |
 | ha_get_state | entity_id | 經篩選的 state 及快照 age_seconds，不提供原始屬性 |
+| ha_request_control | entity_id、action | 使用清單內的動作代號，或用 `manual:` 加 1–100 字的人工處理請求。pending_owner_approval 代表等待屋主核准，不得自動重送。 |
 | ha_request_light | entity_id、action（on 或 off） | pending_owner_approval 僅表示等待核准。不可宣稱操作成功或自動重送 |
 
-未知、離線與拒絕統一回傳工具錯誤。未提供任意 service、區域控制、歷史查詢或自動核准。
+離線時可提交人工請求，無法執行設備動作。動作清單按實體種類列出，HA 仍可能拒絕個別設備不支援的動作。未提供任意 service、區域控制、歷史查詢或自動核准。

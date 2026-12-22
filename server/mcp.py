@@ -290,9 +290,10 @@ class Probe:
                 for name, description, keys in (
                     ("ha_list_entities", "List only this resident's allowed HA entities.", ()),
                     ("ha_get_state", "Read an allowed HA state and snapshot age.", ("entity_id",)),
+                    ("ha_request_control", "Ask the owner for one entity action from ha_list_entities.actions. For manual handling only use manual: followed by a short request. Never claim execution or retry.", ("entity_id","action")),
                     ("ha_request_light", "Ask owner in HA to approve one light action (on or off). Pending does not mean executed. Do not retry.", ("entity_id","action"))):
                     extra.append(dict(name=name, description=description, inputSchema=schema(*keys),
-                                      annotations={"readOnlyHint":name!="ha_request_light","openWorldHint":True}))
+                                      annotations={"readOnlyHint":name not in ("ha_request_light","ha_request_control"),"openWorldHint":True}))
             if self.private and hasattr(self,"store"):
                 extra.append(dict(name="update_task",description="For an assigned private task use its event id. State check (empty note) before acting, working for progress, waiting for one specific owner approval (up to 500 characters), done for the result or failed (up to 2000 characters). Stop on cancellation or waiting. No secrets or private reasoning.",
                     inputSchema=schema("id","state","note"),annotations={"readOnlyHint":False,"openWorldHint":False,"destructiveHint":False}))
@@ -310,7 +311,7 @@ class Probe:
         if method=="tools/call":
             a=p["arguments"]
             if self.private and getattr(self, "home", None) and p["name"] in (
-                    "ha_list_entities", "ha_get_state", "ha_request_light"):
+                    "ha_list_entities", "ha_get_state", "ha_request_light", "ha_request_control"):
                 try:
                     data = self.home.request(self.room, self.guard, p["name"], a)
                     return dict(content=[dict(type="text", text=json.dumps(data, ensure_ascii=False))])

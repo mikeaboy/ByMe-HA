@@ -14,7 +14,7 @@
   }
 }
 * {box-sizing:border-box;min-width:0}
-[hidden], [role=status]:empty {display:none}
+main > [role=status]:empty {display:none}
 body {margin:0;background:var(--bg);color:var(--text);font:var(--body)/1.6 system-ui,sans-serif;overflow-wrap:anywhere}
 aside {position:fixed;inset:0 auto 0 0;width:var(--rail);background:var(--paper);border-right:1px solid var(--line);padding:var(--xxl) var(--lg);overflow:auto}
 aside b {display:block;padding:0 var(--md) var(--xxl);font-size:var(--h1);letter-spacing:-.04em}
@@ -23,9 +23,9 @@ nav a {display:flex;align-items:center;gap:var(--md);padding:var(--md);color:var
 svg {width:var(--xl);height:var(--xl);fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 [aria-current] {color:var(--accent);background:var(--wash);font-weight:700}
 main {margin-left:var(--rail);padding:var(--xxl)}
-section,[role=status] {max-width:760px;margin:auto;outline:0}
-article,[role=status] {background:var(--paper);padding:var(--xl);border:1px solid var(--line);border-radius:var(--card);margin-bottom:var(--lg)}
-[role=status] {border-color:var(--accent)}
+section,main > [role=status] {max-width:760px;margin:auto;outline:0}
+article,main > [role=status] {background:var(--paper);padding:var(--xl);border:1px solid var(--line);border-radius:var(--card);margin-bottom:var(--lg)}
+main > [role=status] {border-color:var(--accent)}
 h1,h2,h3,p {margin:0}
 h1 {font-size:var(--h1);font-weight:650;margin-bottom:var(--xl)}
 h2,h3 {font-size:var(--h2);font-weight:600;margin-bottom:var(--md)}
@@ -36,7 +36,7 @@ a,summary,button {color:var(--accent);cursor:pointer;text-decoration:none}
 a:hover,summary:hover {text-decoration:underline}
 .line {color:var(--text);padding:var(--md) 0}
 .line span {border-radius:var(--pill);background:var(--bg);padding:var(--xs) var(--md);font-size:var(--caption)}
-.line+.line,details+details,.device,.entity {border-top:1px solid var(--line)}
+.line+.line,details+details,.device,.appliance {border-top:1px solid var(--line)}
 small,.muted,li {font-size:var(--caption);color:var(--muted)}
 small {display:block}
 code {user-select:all}
@@ -44,8 +44,6 @@ p,form,ol {margin-block:var(--sm)}
 ol {padding-left:var(--xl)}
 summary {padding-block:var(--md);min-height:var(--touch)}
 details[open]>summary {font-weight:600}
-.entity {margin-left:var(--md)}
-.entity small {font-weight:400}
 form {display:flex;align-items:center;flex-wrap:wrap;gap:var(--sm)}
 form br {display:none}
 .naming {display:grid;gap:var(--md)}
@@ -62,6 +60,30 @@ button:is([value^=erase-],[value^=revoke-],[value=ha-stop],[value=ha-forget],[va
   nav {grid-template-columns:repeat(5,1fr);gap:0}
   nav a {flex-direction:column;gap:var(--xs);padding:var(--sm) 0;font-size:var(--caption)}
   main {margin:0;padding:var(--xl) var(--lg) calc(var(--bottom) + var(--xxl) + env(safe-area-inset-bottom))}
-  article,[role=status] {padding:var(--lg)}
+  article,main > [role=status] {padding:var(--lg)}
   html {scroll-padding-bottom:calc(var(--bottom) + var(--xl) + env(safe-area-inset-bottom))}
 }
+.grants {display:block}
+.resident>summary small {display:inline;margin-left:var(--sm)}
+.appliance,.actions {display:flex;align-items:center;flex-wrap:wrap;gap:var(--md);padding:var(--sm) 0}
+.appliance {border-top:1px solid var(--line)}
+.appliance div {flex:1 1 160px}
+.appliance label {display:flex;align-items:center;gap:var(--xs);font-size:var(--caption);cursor:pointer}
+.appliance input {width:var(--lg);margin:0}
+.actions {position:sticky;bottom:0;justify-content:flex-end;background:var(--paper);border-top:1px solid var(--line)}
+@media(max-width:720px) {
+  .actions {bottom:calc(var(--bottom) + env(safe-area-inset-bottom))}
+}
+button[value=ha-grants] {color:var(--paper);background:var(--accent)}
+@media(max-width:520px) {
+  .appliance div {flex-basis:100%}
+  .appliance {row-gap:0}
+}
+
+.bulk {display:flex;gap:var(--md);align-items:center;flex-wrap:wrap;padding-block:var(--sm)}
+.bulk label {display:flex;align-items:center;gap:var(--xs);cursor:pointer}
+.bulk select {flex:1}
+.grants input[type=checkbox] {margin:0;width:var(--lg);height:var(--lg);min-height:0}
+.grants label {min-height:var(--touch)}
+button[value=ha-template-delete] {color:var(--danger)}
+[hidden] {display:none !important}
