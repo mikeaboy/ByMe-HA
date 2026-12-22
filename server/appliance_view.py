@@ -1,22 +1,7 @@
 """Owner-only resident permission checklist."""
-from collections import defaultdict
+from .appliance_types import group_devices, category
 from html import escape
 from .appliance_actions import actions
-
-
-def category(entity):
-    if entity.kind == "light":
-        return "燈具"
-    if entity.kind == "sensor":
-        return {"temperature": "溫度感測器", "humidity": "濕度感測器"}.get(entity.device_class, "感測器")
-    domain = entity.eid.partition(".")[0]
-    types = {"switch": "開關", "lock": "門鎖", "camera": "攝影機", "cover": "窗簾與遮蔽",
-             "sensor": "其他感測器", "binary_sensor": "二元感測器", "light": "其他燈具",
-             "climate": "空調", "fan": "風扇", "media_player": "影音設備", "person": "人員位置",
-             "device_tracker": "裝置追蹤", "alarm_control_panel": "警報", "automation": "自動化",
-             "scene": "情境", "script": "腳本", "vacuum": "掃地機器人", "humidifier": "加濕器",
-             "water_heater": "熱水器", "valve": "閥門", "weather": "天氣", "button": "按鈕"}
-    return types.get(domain, domain)
 
 
 def choice(entity, flag, title, mode, editable):
@@ -27,21 +12,22 @@ def choice(entity, flag, title, mode, editable):
 
 
 def checklist(groups, modes, fresh):
-    rows = ['<input type="search" aria-label="搜尋家電" placeholder="搜尋家電名稱或實體 ID">',
+    rows = ['<input type="search" aria-label="搜尋家電" placeholder="搜尋類型、裝置名稱或實體 ID">',
             '<p class="empty" hidden>找不到符合的家電</p>']
     for title, entities in groups.items():
         rows.append(f'<details class="group"><summary>{escape(title)} <span>（{len(entities)}）</span></summary>')
         rows.append('<div class="bulk"><label><input type="checkbox" data-all="r">全選讀取</label>')
         rows.append('<label><input type="checkbox" data-all="w">全選申請控制</label>')
         rows.append('</div>')
-        for e in entities:
+        for root, e in entities:
             mode = modes.get(e.key, "")
             editable = fresh
             status = "" if e.state else " · 狀態未知"
             if not actions(e):
                 status += " · 人工處理"
             identifier = f'<small>{escape(e.eid)}</small>' if e.name != e.eid else ""
-            rows.append(f'<div class="appliance"><div>{escape(e.name)}{status}{identifier}</div>')
+            parent = f'<small>{escape(root.name)} › {escape(category(e))}</small>' if root != e else ""
+            rows.append(f'<div class="appliance"><div>{parent}{escape(e.name)}{status}{identifier}</div>')
             rows.append(choice(e, "r", "讀取", mode, editable))
             rows.append(choice(e, "w", "申請控制", mode, editable))
             rows.append('</div>')
@@ -51,11 +37,7 @@ def checklist(groups, modes, fresh):
 
 def permissions(home, db, cards, csrf, status):
     fresh = home.fresh()
-    groups = defaultdict(list)
-    for e in sorted(home.items.values(), key=lambda item: (item.name, item.eid)):
-        title = category(e)
-        if title:
-            groups[title].append(e)
+    groups = group_devices(home.items.values())
     out = [f'<header><span>{status}</span><a href="#settings">連線設定 ›</a></header>',
            '<article><h2>住戶家電權限</h2>']
     if not cards:

@@ -56,6 +56,8 @@ class Entity:
     kind: str
     state: str
     device_class: str | None = None
+    device_id: str | None = None
+    entity_category: str | None = None
 
     @property
     def available(self):
@@ -101,7 +103,8 @@ def catalog(registry, states, source):
                 state = raw
         key = digest(source, eid, kind, device_class, *[row.get(k) for k in
                      ("id", "device_id", "config_entry_id", "platform", "unique_id")])
-        result[key] = Entity(key, eid, name, kind, state, device_class)
+        result[key] = Entity(key, eid, name, kind, state, device_class,
+                             row.get("device_id"), row.get("entity_category"))
     return result
 
 

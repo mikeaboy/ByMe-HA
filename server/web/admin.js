@@ -85,8 +85,9 @@ for (const form of document.querySelectorAll('.grants')) {
     let matches = 0;
     groups.forEach((group, i) => {
       let count = 0;
+      const byType = group.querySelector("summary").firstChild.textContent.toLowerCase().includes(query);
       for (const row of group.querySelectorAll('.appliance')) {
-        row.hidden = !row.firstElementChild.textContent.toLowerCase().includes(query);
+        row.hidden = !byType && !row.firstElementChild.textContent.toLowerCase().includes(query);
         if (!row.hidden) count++;
       }
       group.hidden = !count;
