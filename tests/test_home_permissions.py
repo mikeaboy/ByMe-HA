@@ -196,6 +196,10 @@ class PolicyTest(unittest.TestCase):
                     url=Request(public,headers={"X-Remote-User-Id":self.vault.owner})
                     page=urlopen(url).read().decode()
                     self.assertIn("&lt;svg&gt;",page)
+                    for target in ("overview", "people", "home", "devices", "settings"):
+                        self.assertEqual(page.count(f'<section id="{target}"'), 1)
+                    self.assertIn('id="search"', page)
+                    self.assertIn('<script nonce="', page)
                     self.assertNotIn(SECRET,page)
                     f=self.form("open")
                     with self.assertRaises(HTTPError) as ex:

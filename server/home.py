@@ -144,7 +144,7 @@ def session(token, url, progress=lambda n: None):
         def receive(expected):
             reply = json.loads(ws.recv(timeout=5))
             if expected == "auth_ok" and reply.get("type") == "auth_invalid":
-                raise SyncFailure("AUTH_INVALID · HA 拒絕權杖，請確認權杖由此 HA 核發且未撤銷。可在上方「解除 Token 綁定」清除後重設。")
+                raise SyncFailure("AUTH_INVALID · HA 拒絕權杖，請確認權杖由此 HA 核發且未撤銷。可在設定內「解除 Token 綁定」清除後重設。")
             if reply.get("type") != expected:
                 raise PermissionError()
             return reply
@@ -322,7 +322,7 @@ class Home:
     def diagnostics(self, csrf):
         def stamp(value):
             return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(value)) if value else "本次啟動尚無紀錄"
-        lines = ["<h3>連線診斷</h3>", f"<p>最近嘗試　{stamp(self.attempt)}<br>最近成功　{stamp(self.last_ok)}</p><ol>"]
+        lines = [f"<p>最近嘗試　{stamp(self.attempt)}<br>最近成功　{stamp(self.last_ok)}</p><ol>"]
         for i, label in enumerate(STAGES):
             status = "通過" if i < self.step else "待檢查"
             if i == self.step:
@@ -333,10 +333,10 @@ class Home:
             lines.append("<strong>"+html.escape(self.failure)+"</strong>")
         elif self.step == len(STAGES) and not self.items:
             lines.append("<p>EMPTY · HA 已回應，但未傳回任何實體狀態。</p>")
-        lines.append(f'<form method="post" action="./#home"><input type="hidden" name="csrf" value="{csrf}">'
+        lines.append(f'<form method="post" action="./#settings"><input type="hidden" name="csrf" value="{csrf}">'
                      f'<input type="hidden" name="revision" value="{self.revision}">'
                      '<button name="action" value="ha-refresh">立即重新同步</button> '
-                     f'<a href="./?sync={time.monotonic_ns()}#home">重新整理結果</a></form>')
+                     f'<a href="./?sync={time.monotonic_ns()}#settings">重新整理結果</a></form>')
         return "".join(lines)
 
     def watch(self, stop):
@@ -504,20 +504,20 @@ class Home:
                 self.record(db, room, entity.eid, "未執行或結果未知")
             return "重驗或執行失敗，請核對設備，勿自動重送。"
 
-    def render(self, csrf, cards):
+    def render(self, csrf, cards, parts=None):
         from html import escape
         def form(params, buttons, select=""):
             params = dict(params, csrf=csrf, revision=self.revision)
             hidden = "".join(f'<input type="hidden" name="{k}" value="{escape(v)}">' for k,v in params.items())
             submit = "".join(f'<button name="action" value="ha-{k}">{v}</button>' for k,v in buttons)
-            return (f'<form method="post" action="./#home">{hidden}{select}'
+            return (f'<form method="post" action="./#settings">{hidden}{select}'
                     +submit+'</form>')
 
         with self.lock, self.db() as db:
             prefix = "<h2>智慧家庭權限</h2><p>HA Core · "+escape(self.credentials.url)+"</p>"
             if self.credentials.empty():
                 return prefix + "<p>尚未綁定。請確認上方是自己的 HA，並透過可信 HTTPS 管理頁設定。僅限指定 HA 屋主操作，重啟自動解密。</p>" + form({}, [("create","綁定 Token 並加密儲存")],
-                    '<input required type="password" autocomplete="off" name="token" placeholder="非管理員長期權杖"><a href="./#home">取消</a>')
+                    '<input required type="password" autocomplete="off" name="token" placeholder="非管理員長期權杖"><a href="./#settings">取消</a>')
             try:
                 self.credentials.token()
             except Exception:
@@ -529,22 +529,29 @@ class Home:
                 '<p>解除後可立即綁定新 Token。ByMe 會刪除本機 Token、設備授權與待核准請求，保留聊天紀錄。'
                 '如要讓舊 Token 失效，請另至 HA 撤銷。</p>'
                 + form({"confirm_remove": "DELETE"}, [("forget", "確認解除綁定")])
-                + '<a href="./#home">取消</a></details>')
-            out = ['<section>'+prefix, unbind, status, self.diagnostics(csrf),
-                   '<p>每分鐘同步，重新整理頁面查看。開放後再逐戶設定。控制僅能申請燈具開關，須於 60 秒內核准。變更權限會取消所有待核准請求。</p>',
-                   form({}, [("stop","緊急撤銷全部授權")])]
+                + '<a href="./#settings">取消</a></details>')
+            settings = (prefix + '<p>'+status+'</p>' + unbind
+                        + '<details id="diagnostics" '+('open' if self.failure else '')+'>'
+                        + '<summary>連線診斷</summary>'+self.diagnostics(csrf)+'</details>')
+            out = []
             for room, (rid,key,_,op,until) in self.pending.items():
                 if until > time.monotonic() and room in cards and key in self.items:
                     out.append(f'<h3>待確認 · {escape(cards[room]["name"])} ({escape(room[-8:])})</h3>'
                                f'<p>{escape(self.items[key].eid)} · {"開啟" if op=="on" else "關閉"}</p>'
                                +form(dict(room=room,rid=rid),[("confirm","允許一次"),("reject","拒絕")]))
+            pending = "".join(out)
+            out = ['<header><span>'+status+'</span><a href="#settings">連線設定 ›</a></header>',
+                   '<article><h2>設備清單</h2><input id="search" type="search" aria-label="搜尋設備" placeholder="搜尋名稱或實體 ID">',
+                   '<p hidden id="empty">找不到符合的設備</p>']
             for kind,title in [("light","一般燈具"),("sensor","溫濕度 · 僅讀"),
                                ("sensitive","高風險與隱私 · 禁止"),("blocked","未分類或不支援 · 禁止")]:
                 rows = sorted((e for e in self.items.values() if e.kind==kind),key=lambda e:e.eid)
-                out.append(f'<details><summary>{title}（{len(rows)}）</summary>')
+                out.append(f'<details class="group"><summary>{title}（{len(rows)}）</summary>')
                 for e in rows:
                     active = e.key in opened
-                    out.append(f'<div class="device">{escape(e.name)} · {escape(e.eid)}')
+                    label = "已開放" if active else "未開放" if kind in ("light","sensor") else "禁止"
+                    out.append(f'<details class="entity"><summary>{escape(e.name)} · {label}<small>{escape(e.eid)}</small></summary>')
+                    out.append('<p>變更權限會取消所有待核准請求。燈具操作須於 60 秒內逐次核准。</p>')
                     if active:
                         out.append(form(dict(key=e.key),[("close","停止開放")]))
                         for room,card in cards.items():
@@ -557,7 +564,7 @@ class Home:
                             options = [("none","禁止"),("r","讀取")]
                             if kind=="light":
                                 options += [("w","申請控制"),("rw","讀取及申請控制")]
-                            select = '<select name="mode">'+''.join(
+                            select = '<select aria-label="住戶設備權限" name="mode">'+''.join(
                                 f'<option value="{v}" {"selected" if v==mode else ""}>{label}</option>'
                                 for v,label in options)+'</select>'
                             out.append(form(dict(key=e.key,room=room,binding=binding),[("mode","儲存")],select))
@@ -565,9 +572,16 @@ class Home:
                         out.append(form(dict(key=e.key),[("open","加入開放清單")]))
                     if not e.available and kind in ("light","sensor"):
                         out.append(" · 離線或狀態未知")
-                    out.append("</div>")
+                    out.append("</details>")
                 out.append("</details>")
+            out.append('</article><article>')
             out.append("<details><summary>最近 20 筆紀錄 · UTC</summary>")
             for at,room,eid,op in db.execute("SELECT * FROM ha_audit ORDER BY rowid DESC LIMIT 20"):
                 out.append("<p>"+escape(f"{time.strftime('%m-%d %H:%M', time.gmtime(at))} {room[-8:]} {eid} {op}")+"</p>")
-            return "".join(out)+"</details></section>"
+            out.append('</details><details><summary>⋮ 授權管理</summary>'
+                       +form({}, [("stop","緊急撤銷全部授權")])+'</details></article>')
+            equipment = "".join(out)
+            if parts is None:
+                return settings + pending + equipment
+            parts.update(state="已同步" if self.fresh() else "待檢查", pending=pending, equipment=equipment)
+            return settings

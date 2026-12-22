@@ -4,6 +4,7 @@ from http.client import HTTPConnection
 from html import escape
 from datetime import datetime, timezone, timedelta
 from urllib.parse import parse_qs
+from .admin_view import page, fold
 import secrets
 import socket
 import re
@@ -40,13 +41,13 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
     def is_owner(request):
         return bool(home and request.headers.get_all("X-Remote-User-Id") == [home.credentials.owner])
 
-    def home_panel(request):
+    def home_panel(request, parts):
         if not home:
             ident = request.headers.get("X-Remote-User-Id","")
             hint = f"<p>目前 HA 使用者 ID　<code>{ident}</code></p>" if re.fullmatch("[0-9a-f]{32}",ident) else ""
             return hint+"<h2>智慧家庭權限</h2><p>"+escape(getattr(sync,"home_error","未啟用。請設定 home_owner_id 與 home_tls_host。"))+"</p>"
         try:
-            return home.render(csrf, sync.directory.snapshot()["cards"])
+            return home.render(csrf, sync.directory.snapshot()["cards"], parts)
         except Exception:
             return "<p>無法載入設備權限，請檢查服務。</p>"
 
@@ -56,17 +57,17 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
         return (f'<form method="post" action="./"><input type="hidden" name="csrf" value="{csrf}">'
                 f'{field}<button name="action" value="{escape(action)}">{escape(label)}</button></form>')
 
-    def cleanup_controls(files, result):
+    def cleanup_controls(files):
         if not cleanup:
             return ""
-        title = "<h2>住戶與連線管理</h2>"
+        title = ""
         if imported:
             return title+"<p>請先關閉 isolated_import_preview 並重新啟動，避免清除正在使用的資料。</p>"
         if not cleanup.enabled:
             return title+"<p>清除功能已鎖定。請在 App 設定填入 16–64 字的獨立 cleanup_password，儲存並重啟。</p>"
         choices = cleanup.choices(files)
         options = "".join(f'<option value="{escape(k)}">{escape(v)}</option>' for k,v in choices.items())
-        return (title + result + '<form method="post" action="./">'
+        return (title + '<form method="post" action="./">'
                 f'<input type="hidden" name="csrf" value="{csrf}">'
                 '<select required name="selection"><option value="">請選擇來源與住戶</option>'
                 +options+'</select><br><button name="action" value="review">清除紀錄（保留住戶）</button> '
@@ -81,13 +82,14 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                 f'<label>裝置備註<input name="place" maxlength="32" value="{escape(place)}" placeholder="選填，例如家裡、公司"></label>'
                 f'{role}<button name="action" value="{escape(action)}">{caption}</button></form>')
 
-    def controls(note):
+    def controls():
         if not enabled:
             return "<p>Mac 測試入口未啟用。須關閉匯入預覽並設定 mac_test_host。</p>"
         origin = escape(socket.gethostname().replace("_","-"))
-        lines = [f'<p>手機版　<a target="_blank" rel="noreferrer" href="https://{escape(host)}/mobile/">開啟 ByMe 手機版</a><br>手機網址　https://{escape(host)}/mobile/<br>Mac 網址　https://{escape(host)}<br>Tunnel 內部目的地　http://{origin}:8100</p>',
-                 "<p>Mac v0.8.0 以上已配對時會自動重連，無需重發配對碼。僅限合成資料，配對後可查看全部測試房間，僅屋主可管理。</p>",note,
-                 naming("invite"),"<h3>已配對裝置</h3>"]
+        lines = ['<a target="_blank" rel="noreferrer" href="https://'+escape(host)+'/mobile/">開啟手機版 ↗</a>',
+                 '<details><summary>連線網址與說明</summary>',f'<p>手機版　<a target="_blank" rel="noreferrer" href="https://{escape(host)}/mobile/">開啟 ByMe 手機版</a><br>手機網址　https://{escape(host)}/mobile/<br>Mac 網址　https://{escape(host)}<br>Tunnel 內部目的地　http://{origin}:8100</p>',
+                 "<p>Mac v0.8.0 以上已配對時會自動重連，無需重發配對碼。僅限合成資料，配對後可查看全部測試房間，僅屋主可管理。</p></details>",
+                 fold("配對新裝置",naming("invite")),"<h3>已配對裝置</h3>"]
         paired=devices.paired()
         for device,name,place,stamp,kind,ip,location in paired:
             view=devices.readonly(device)
@@ -95,22 +97,30 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
             when=(datetime.fromtimestamp(stamp,timezone(timedelta(hours=8))).strftime("%Y/%m/%d %H:%M:%S")+"（台灣時間）"
                   if stamp is not None else "未記錄")
             subtitle=(escape(kind)+" · " if name and kind and name!=kind else "")+device[:12]
-            lines.append(f'<section class="device"><strong>{escape(title)}</strong> <small>{subtitle}</small>'
+            lines.append(f'<details class="device"><summary>{escape(title)} · {"僅閱覽" if view else "屋主"}</summary><small>{subtitle}</small>'
                          f'<p>配對時間　{when}<br>配對 IP　{escape(ip) if ip else "未記錄"}<br>配對地點（IP 推估）　{escape(location) if location else "無法判定"}</p>'
                          +(f'<p>備註　{escape(place)}</p>' if place else "")
                          +'<details><summary>編輯名稱與備註</summary>'+naming("rename-"+device,name,place)+'</details>'
                          +button(("owner-" if view else "view-")+device,"僅閱覽 · 改為屋主" if view else "屋主 · 改為僅閱覽")
-                         +button("revoke-"+device,"撤銷裝置")+"</section>")
-        directory=getattr(sync,"directory",None)
-        if directory:
-            snap=directory.snapshot()
-            if snap["cards"]:lines.append("<h3>住戶權限</h3><p>改為僅聊天會取消待辦任務並停用主動通知。無法中止已啟動的外部操作。</p>")
-            for room,card in snap["cards"].items():
-                locked=room in snap["chat_only"]
-                lines.append("<section class='device'>"+escape(card["name"])+button(("allowwork-" if locked else "chatonly-")+room[7:],"僅聊天 · 允許接任務" if locked else "可接任務 · 改為僅聊天")+"</section>")
+                         +fold("⋮ 更多操作",button("revoke-"+device,"撤銷裝置"))+"</details>")
         if not paired:
             lines.append("<p>尚未配對</p>")
         return "".join(lines)
+
+    def residents():
+        if not enabled:
+            return "<p>請先設定 Mac 連線入口。</p>"
+        lines = []
+        directory=getattr(sync,"directory",None)
+        if directory:
+            snap=directory.snapshot()
+            if snap["cards"]: lines.append("<h2>任務權限</h2><p>改為僅聊天會取消待辦任務並停用主動通知。無法中止已啟動的外部操作。</p>")
+            for room,card in snap["cards"].items():
+                locked=room in snap["chat_only"]
+                label = escape(card["name"]) + (" · 僅聊天" if locked else " · 可接任務")
+                action = ("allowwork-" if locked else "chatonly-") + room[7:]
+                lines.append(fold(label, button(action, "允許接任務" if locked else "改為僅聊天")))
+        return "".join(lines) or "<p>目前沒有住戶</p>"
 
     class Ingress(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -169,7 +179,7 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                     return self.render("", home_note="操作未完成，請重新整理並檢查確認文字、權杖格式與權限。")
                 if action in ("ha-create","ha-forget","ha-reset"):
                     self.send_response(303)
-                    self.send_header("Location","./#home")
+                    self.send_header("Location","./#settings")
                     self.send_header("Cache-Control","no-store")
                     self.end_headers()
                     return
@@ -230,27 +240,19 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                             f"<br>時間軸 {c['messages']} 筆（含通知 {c['notices']} 筆） · 工作日誌 {c['journal']} 筆")
                 except Exception:
                     note = "副本驗證失敗，未啟用正式服務"
-            body = f"""<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ByMe Server</title>
-<style>body{{font:17px system-ui;margin:3em auto;padding:0 1em;max-width:34em;
-background:#f3f6f5;color:#143f41}}article{{background:white;padding:1.5em;border-radius:18px}}
-.naming{{display:grid;gap:.65em;padding:.8em 0}}.naming input{{box-sizing:border-box;width:100%;font:inherit;padding:.55em;margin-top:.25em;border-radius:.45em;border:1px solid #aec8c6}}
-.device{{border-top:1px solid #c3dad8;padding:1em 0;overflow-wrap:anywhere}}.device summary{{cursor:pointer;color:#156461}}.device>form button{{color:#9c3026;background:white;border:1px solid #e6c4bf;border-radius:.5em;margin-top:.8em}}
-select{{max-width:100%;font:inherit;padding:.5em}}button{{font:inherit;padding:.6em;margin:.2em 0}}code{{overflow-wrap:anywhere;user-select:all}}p{{line-height:1.65;overflow-wrap:anywhere}}a{{color:#156461}}small{{color:#7e5028}}</style>
-<article><small>HA 商店安裝 · 0.8.0-dev.53</small><h1>ByMe Server</h1>
-<p>訊息服務　{chat}</p><p>本機測試 MCP 端點（{len(active)} 戶）　{auth}</p>
-<h2>手機與 Mac 連線</h2>{controls(result)}
-<div id="home"><strong>{escape(home_note)}</strong>{home_panel(self)}</div>
-{cleanup_controls(files,cleanup_result)}
-<h2>加密副本</h2><p>{note}</p><p>移轉副本不派送訊息。</p>
-<p>版本更新　由 HA 應用程式商店管理</p><hr><p>{'已載入住戶副本至本機隔離路由；外部訊息派送及 Tunnel 尚未啟用。' if imported else '新住戶可在私聊中設定 MCP 訂閱。已訂閱的成員可收到新版私訊與群聊。智慧家庭另行授權。'}</p>
-<a href="./">重新檢查服務狀態</a></article></html>""".encode()
+            nonce = secrets.token_urlsafe(24)
+            parts = {}
+            parts["settings"] = home_panel(self, parts)
+            cleanup_ui = cleanup_controls(files)
+            if cleanup_ui:
+                cleanup_ui = fold("住戶資料清除", cleanup_result or cleanup_ui, bool(cleanup_result))
+            body = page(nonce, chat, auth, len(active), residents(), controls(), parts,
+                        cleanup_ui, note, imported, result or escape(home_note))
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'")
+            self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'")
             self.end_headers()
             self.wfile.write(body)
 

@@ -9,6 +9,7 @@
 | [MCP](../../server/mcp.py) | 訂閱、事件、工具與回覆驗證 | 住戶未讀或回覆遭拒 |
 
 管理面由 HA Ingress 提供。裝置端透過 [HTTP](../api/API_SPEC.md) 讀寫，住戶端透過 [事件](../api/EVENTS.md) 接收通知。資料如何對應見[核心資料模型](DATABASE.md)。
+管理頁由 [admin_view](../../server/admin_view.py) 組合。分頁及搜尋程式由 Ingress 以每次回應獨立的 CSP nonce 載入，不使用外部資源。切換分頁只改變顯示，伺服器仍檢查每次操作的權限。
 
 ## 智慧家庭
 
