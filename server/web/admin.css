@@ -87,3 +87,12 @@ button[value=ha-grants] {color:var(--paper);background:var(--accent)}
 .grants label {min-height:var(--touch)}
 button[value=ha-template-delete] {color:var(--danger)}
 [hidden] {display:none !important}
+.area>summary {font-size:var(--h2);font-weight:600}
+.area>.kind {margin-left:var(--md);padding-left:var(--sm);border-left:1px solid var(--line)}
+.area .bulk {column-gap:var(--lg);row-gap:0;font-size:var(--caption)}
+dialog {width:min(440px,94vw);border-radius:var(--card);border:1px solid var(--line);background:var(--paper);color:var(--text);padding:var(--lg)}
+dialog::backdrop {background:color-mix(in srgb,var(--text) 35%,transparent)}
+#control form,#control label {display:grid;width:100%;gap:var(--sm)}
+#control select {width:100%}
+#control button[type=submit] {background:var(--accent);color:var(--paper)}
+#control button:disabled {opacity:.5;cursor:default}

@@ -3,7 +3,7 @@ from pathlib import Path
 
 WEB = Path(__file__).with_name("web")
 STYLE = (WEB / "admin.css").read_text(encoding="utf8")
-SCRIPT = (WEB / "admin.js").read_text(encoding="utf8")
+SCRIPT = "\n".join((WEB / name).read_text(encoding="utf8") for name in ("admin.js", "control-test.js"))
 PAGES = [
     ("overview", "首頁", "M3 10 12 3l9 7v11h-6v-7H9v7H3Z"),
     ("people", "住戶", "M16 21v-2a7 6 0 0 0-14 0v2 M9 3a4 4 0 1 0 .01 8A4 4 0 0 0 9 3M16 4q6 3 0 6m2 4q4 1 4 7"),
@@ -39,7 +39,7 @@ def page(nonce, chat, auth, count, residents, devices, parts, cleanup, note, imp
         "devices": '<h1>手機與 Mac</h1><article>'+devices+'</article>',
         "home": '<h1>智慧家庭</h1>'+parts.get("equipment", '<article><a href="#settings">前往設定查看連線 ›</a></article>'),
         "settings": f"""<h1>設定</h1><article>{settings}</article>
-            <article>{backup}{cleanup}</article><small>HA 商店安裝 · 0.8.0-dev.56</small>"""
+            <article>{backup}{cleanup}</article><small>HA 商店安裝 · 0.8.0-dev.57</small>"""
     }
     panels = "".join(f'<section id="{key}" tabindex="-1">{content}</section>'
                      for key, content in screens.items())

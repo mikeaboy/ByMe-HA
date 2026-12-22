@@ -83,17 +83,19 @@ for (const form of document.querySelectorAll('.grants')) {
     const query = search.value.trim().toLowerCase();
     if (query && !before) before = groups.map(group => group.open);
     let matches = 0;
-    groups.forEach((group, i) => {
-      let count = 0;
-      const byType = group.querySelector("summary").firstChild.textContent.toLowerCase().includes(query);
-      for (const row of group.querySelectorAll('.appliance')) {
-        row.hidden = !byType && !row.firstElementChild.textContent.toLowerCase().includes(query);
-        if (!row.hidden) count++;
+    const named = group => group.querySelector('summary').firstChild.textContent.toLowerCase().includes(query);
+    for (const kind of form.querySelectorAll('.kind')) {
+      const showAll = named(kind) || named(kind.closest('.area'));
+      for (const row of kind.querySelectorAll('.appliance')) {
+        row.hidden = !showAll && !row.firstElementChild.textContent.toLowerCase().includes(query);
+        if (!row.hidden) matches++;
       }
+    }
+    groups.forEach((group, i) => {
+      const count = group.querySelectorAll('.appliance:not([hidden])').length;
       group.hidden = !count;
       group.querySelector('summary span').textContent = '（'+count+'）';
       if (before) group.open = query ? count > 0 : before[i];
-      matches += count;
     });
     if (!query) before = null;
     syncAll();

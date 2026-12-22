@@ -58,13 +58,19 @@ class Entity:
     device_class: str | None = None
     device_id: str | None = None
     entity_category: str | None = None
+    area_id: str = ""
+    area_name: str = ""
 
     @property
     def available(self):
         return self.kind in ("light", "sensor") and self.state != ""
 
 
-def catalog(registry, states, source):
+def catalog(registry, states, source, areas=(), devices=()):
+    names = {a["area_id"]: a["name"] for a in areas if isinstance(a, dict)
+             and isinstance(a.get("area_id"), str) and isinstance(a.get("name"), str)}
+    locations = {d["id"]: d.get("area_id") for d in devices if isinstance(d, dict)
+                 and isinstance(d.get("id"), str)}
     index = {row["entity_id"]: row for row in registry}
     result = {}
     for item in states:
@@ -103,8 +109,11 @@ def catalog(registry, states, source):
                 state = raw
         key = digest(source, eid, kind, device_class, *[row.get(k) for k in
                      ("id", "device_id", "config_entry_id", "platform", "unique_id")])
+        area = row.get("area_id") or locations.get(row.get("device_id")) or ""
+        if not isinstance(area, str):
+            area = ""
         result[key] = Entity(key, eid, name, kind, state, device_class,
-                             row.get("device_id"), row.get("entity_category"))
+                             row.get("device_id"), row.get("entity_category"), area, names.get(area, area))
     return result
 
 
@@ -144,7 +153,7 @@ def diagnosis(step, exc):
 
 
 @contextmanager
-def session(token, url, progress=lambda n: None):
+def session(token, url, progress=lambda n: None, *, include_areas=False):
     progress(1)
     if not url.startswith("wss://"):
         raise PermissionError()
@@ -195,7 +204,18 @@ def session(token, url, progress=lambda n: None):
         if not isinstance(states, list):
             raise ValueError()
         progress(7)
-        items = catalog(registry, states, digest(token, user["id"]))
+        def optional_registry(method):
+            try:
+                rows = call(method)
+            except SyncFailure:
+                return []
+            return rows if isinstance(rows, list) else []
+
+        areas, devices = [], []
+        if include_areas and states:
+            areas = optional_registry("config/area_registry/list")
+            devices = optional_registry("config/device_registry/list")
+        items = catalog(registry, states, digest(token, user["id"]), areas, devices)
 
         def control(entity, action):
             if action not in actions(entity) or items.get(entity.key) != entity or not entity.state:
@@ -212,6 +232,8 @@ class Home:
         self.directory = directory
         self.credentials = credentials
         self.open = lambda: connector(credentials.token(), credentials.url)
+        self.test_connection = (lambda: session(credentials.token(), credentials.url, include_areas=True)
+                                ) if connector is session else self.open
         self.connector = connector
         self.last_ok = self.attempt = None
         self.step = -1
@@ -222,6 +244,7 @@ class Home:
         self.sync = threading.Lock()
         self.items = {}
         self.pending = {}
+        self.test_ticket = secrets.token_hex(24)
         self.next_request = {}
         self.updated = 0
         self.revision = secrets.token_hex(12)
@@ -294,7 +317,7 @@ class Home:
 
             try:
                 if self.connector is session:
-                    connection = session(self.credentials.token(), self.credentials.url, progress)
+                    connection = session(self.credentials.token(), self.credentials.url, progress, include_areas=True)
                 else:
                     connection = self.open()
                 with connection as (items, _):
@@ -306,6 +329,9 @@ class Home:
                             if k not in items:
                                 db.execute("DELETE FROM ha_open WHERE k=?", (k,))
                                 self.record(db, "-", k[:10], "設備異動，撤銷")
+                    if any((old.name, old.area_id, old.area_name) != (items[k].name, items[k].area_id, items[k].area_name)
+                           for k, old in self.items.items() if k in items):
+                        self.test_ticket = secrets.token_hex(24)
                     if self.items.keys() != items.keys():
                         self.invalidate()
                     self.items = items

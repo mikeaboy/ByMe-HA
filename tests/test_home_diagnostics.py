@@ -76,6 +76,16 @@ class Diagnostics(unittest.TestCase):
         self.assertIn("權限庫同步　通過",self.run_sync())
         self.assertFalse(self.h.failure)
 
+    def test_area_queries(self):
+        self.rows[3]["result"] = [dict(entity_id="switch.desk",device_id="plug")]
+        self.rows[4]["result"] = [dict(entity_id="switch.desk",state="on")]
+        self.rows.extend([dict(type="result",id=4,success=True,result=[dict(area_id="a",name="書房")]),
+                          dict(type="result",id=5,success=True,result=[dict(id="plug",area_id="a")])])
+        self.assertIn("書房",self.run_sync())
+        self.rows[-1] = dict(type="result",id=5,success=False,error=dict(code="unauthorized"))
+        self.assertIn("未分區",self.run_sync())
+        self.assertTrue(self.h.fresh())
+
     def test_manual(self):
         self.ws.recv.side_effect = list(map(json.dumps,self.rows))
         fields = dict(action=["ha-refresh"],revision=[self.h.revision])

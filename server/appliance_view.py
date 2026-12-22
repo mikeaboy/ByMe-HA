@@ -1,7 +1,9 @@
 """Owner-only resident permission checklist."""
+from collections import defaultdict
 from .appliance_types import group_devices, category
 from html import escape
 from .appliance_actions import actions
+from .control_test import dialog
 
 
 def choice(entity, flag, title, mode, editable):
@@ -11,14 +13,34 @@ def choice(entity, flag, title, mode, editable):
             f'{checked}{disabled}>{title}</label>')
 
 
+def area_groups(items):
+    zones = defaultdict(list)
+    for e in items:
+        zones[(e.area_id, e.area_name)].append(e)
+    ordered = sorted(zones, key=lambda key: (not key[0], key[1], key[0]))
+    return [(name or "未分區", group_devices(zones[(key, name)])) for key, name in ordered]
+
+
+def heading(title, count, level, scope):
+    return (f'<details class="group {level}"><summary>{escape(title)} <span>（{count}）</span></summary>'
+            f'<div class="bulk"><label><input type="checkbox" data-all="r">{scope}讀取</label>'
+            f'<label><input type="checkbox" data-all="w">{scope}申請控制</label></div>')
+
+
 def checklist(groups, modes, fresh):
-    rows = ['<input type="search" aria-label="搜尋家電" placeholder="搜尋類型、裝置名稱或實體 ID">',
+    rows = ['<input type="search" aria-label="搜尋家電" placeholder="搜尋分區、類型、名稱或實體 ID">',
             '<p class="empty" hidden>找不到符合的家電</p>']
-    for title, entities in groups.items():
-        rows.append(f'<details class="group"><summary>{escape(title)} <span>（{len(entities)}）</span></summary>')
-        rows.append('<div class="bulk"><label><input type="checkbox" data-all="r">全選讀取</label>')
-        rows.append('<label><input type="checkbox" data-all="w">全選申請控制</label>')
-        rows.append('</div>')
+    for area, types in groups:
+        rows.append(heading(area, sum(map(len, types.values())), "area", "全區"))
+        rows.append(device_rows(types, modes, fresh))
+        rows.append('</details>')
+    return "".join(rows)
+
+
+def device_rows(types, modes, fresh):
+    rows = []
+    for title, entities in types.items():
+        rows.append(heading(title, len(entities), "kind", "全類"))
         for root, e in entities:
             mode = modes.get(e.key, "")
             editable = fresh
@@ -37,15 +59,16 @@ def checklist(groups, modes, fresh):
 
 def permissions(home, db, cards, csrf, status):
     fresh = home.fresh()
-    groups = group_devices(home.items.values())
-    out = [f'<header><span>{status}</span><a href="#settings">連線設定 ›</a></header>',
+    groups = area_groups(home.items.values())
+    test = dialog(home, csrf, groups) if fresh else ""
+    out = [f'<header><span>{status}</span>{test}<a href="#settings">連線設定 ›</a></header>',
            '<article><h2>住戶家電權限</h2>']
     if not cards:
         out.append('<p>尚無住戶，請先完成入住。</p>')
     elif not groups:
         out.append('<p>尚無可授權的家電，請檢查連線與同步結果。</p>')
     else:
-        out.append('<p class="muted">選擇住戶，勾選家電後儲存。控制須由屋主逐次核准，人工處理項目不會送出設備指令。</p>')
+        out.append('<p class="muted">選擇住戶，依 HA 分區勾選家電後儲存。控制須由屋主逐次核准，人工處理項目不會送出設備指令。</p>')
     templates = list(db.execute("SELECT name,modes FROM ha_templates ORDER BY name"))
     options = "".join(f'<option value="{escape(name)}" data-modes="{escape(modes)}">{escape(name)}</option>'
                       for name, modes in templates)

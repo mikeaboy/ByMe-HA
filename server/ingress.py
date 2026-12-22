@@ -6,6 +6,8 @@ from datetime import datetime, timezone, timedelta
 from urllib.parse import parse_qs
 from .admin_view import page, fold
 import secrets
+import json
+from .control_test import execute as test_control
 import socket
 import re
 
@@ -174,6 +176,26 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
             if action.startswith("ha-"):
                 if not home:
                     return self.send_error(403)
+                if action == "ha-test":
+                    def one(key):
+                        value, = fields[key]
+                        return value
+                    try:
+                        message = test_control(home, one)
+                        with home.lock:
+                            item = home.items.get(one("key"))
+                            result = dict(message=message, ticket=home.test_ticket,
+                                          state=item.state if item and home.fresh() else "")
+                    except Exception:
+                        result = dict(message="請求已失效或無法確認結果，請核對後重新整理。")
+                    body = json.dumps(result).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 try:
                     message = home.admin(fields)
                 except Exception:
@@ -253,7 +275,7 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'")
+            self.send_header("Content-Security-Policy", f"default-src 'none'; connect-src 'self'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'")
             self.end_headers()
             self.wfile.write(body)
 
