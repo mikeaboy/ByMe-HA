@@ -144,7 +144,7 @@ def session(token, url, progress=lambda n: None):
         def receive(expected):
             reply = json.loads(ws.recv(timeout=5))
             if expected == "auth_ok" and reply.get("type") == "auth_invalid":
-                raise SyncFailure("AUTH_INVALID · HA 拒絕權杖，請確認權杖由此 HA 核發且未撤銷。可在下方「更換或移除權杖」清除後重設。")
+                raise SyncFailure("AUTH_INVALID · HA 拒絕權杖，請確認權杖由此 HA 核發且未撤銷。可在上方「解除 Token 綁定」清除後重設。")
             if reply.get("type") != expected:
                 raise PermissionError()
             return reply
@@ -516,7 +516,7 @@ class Home:
         with self.lock, self.db() as db:
             prefix = "<h2>智慧家庭權限</h2><p>HA Core · "+escape(self.credentials.url)+"</p>"
             if self.credentials.empty():
-                return prefix + "<p>請確認上方是自己的 HA，並透過可信 HTTPS 管理頁設定。僅限指定 HA 屋主操作，重啟自動解密。</p>" + form({}, [("create","加密儲存")],
+                return prefix + "<p>尚未綁定。請確認上方是自己的 HA，並透過可信 HTTPS 管理頁設定。僅限指定 HA 屋主操作，重啟自動解密。</p>" + form({}, [("create","綁定 Token 並加密儲存")],
                     '<input required type="password" autocomplete="off" name="token" placeholder="非管理員長期權杖"><a href="./#home">取消</a>')
             try:
                 self.credentials.token()
@@ -524,7 +524,13 @@ class Home:
                 return prefix + "<p>LOCAL_KEY · 無法解密，已停止設備操作。請先核對原主機及屋主 ID。如需清除憑證和權限，請先撤銷舊權杖，再於確認欄輸入 RESET。</p>"+form({}, [("reset","清除損壞的憑證與權限")], '<input required name="secret" placeholder="輸入 RESET">')
             opened = {k for k, in db.execute("SELECT k FROM ha_open")}
             status = "清單已同步" if self.fresh() else "同步尚未完成或失效，禁止讀取與控制"
-            out = ['<section>'+prefix, status, self.diagnostics(csrf),
+            unbind = (
+                '<details class="device"><summary>解除 Token 綁定</summary>'
+                '<p>解除後可立即綁定新 Token。ByMe 會刪除本機 Token、設備授權與待核准請求，保留聊天紀錄。'
+                '如要讓舊 Token 失效，請另至 HA 撤銷。</p>'
+                + form({"confirm_remove": "DELETE"}, [("forget", "確認解除綁定")])
+                + '<a href="./#home">取消</a></details>')
+            out = ['<section>'+prefix, unbind, status, self.diagnostics(csrf),
                    '<p>每分鐘同步，重新整理頁面查看。開放後再逐戶設定。控制僅能申請燈具開關，須於 60 秒內核准。變更權限會取消所有待核准請求。</p>',
                    form({}, [("stop","緊急撤銷全部授權")])]
             for room, (rid,key,_,op,until) in self.pending.items():
@@ -564,6 +570,4 @@ class Home:
             out.append("<details><summary>最近 20 筆紀錄 · UTC</summary>")
             for at,room,eid,op in db.execute("SELECT * FROM ha_audit ORDER BY rowid DESC LIMIT 20"):
                 out.append("<p>"+escape(f"{time.strftime('%m-%d %H:%M', time.gmtime(at))} {room[-8:]} {eid} {op}")+"</p>")
-            out.append('</details><details><summary>更換或移除權杖</summary><p>清除後須重新授權所有設備，並另至 HA 撤銷舊權杖。</p>')
-            out.append(form({}, [("forget","清除憑證與授權")], '<input required name="confirm_remove" placeholder="輸入 DELETE">'))
             return "".join(out)+"</details></section>"
