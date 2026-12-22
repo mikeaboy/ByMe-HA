@@ -10,6 +10,7 @@ from uuid import uuid4
 from unittest.mock import patch
 
 from server import Devices,make_server
+from server.activity import GROUP_TIMEOUT_SECONDS
 from server.subscriptions import Subscriptions
 from resident_peer import Peers
 
@@ -339,11 +340,12 @@ class PrivateLinks(unittest.TestCase):
                     from server import mcp
                     send("isolated",group)
                     ids={k:p.events[k].get(timeout=4) for k in (key,key2)}
+                    expired_read = mcp.iso(time.time() - GROUP_TIMEOUT_SECONDS - 10)
                     for k,mid in ids.items():
                         p.tool(k,"read_message",id=mid)
                         session=links.links["direct:"+k].path
                         with closing(sqlite3.connect(session)) as db,db:
-                            db.execute("UPDATE trace SET at=? WHERE op='read' AND ref=?",(mcp.iso(time.time()-100),mid))
+                            db.execute("UPDATE trace SET at=? WHERE op='read' AND ref=?",(expired_read,mid))
                     bad=p.call(key,"tools/call",dict(name="send_message",arguments=dict(reply_to=ids[key],text="")))
                     self.assertIn("error",bad)
                     with closing(sqlite3.connect(links.store)) as db,db:
