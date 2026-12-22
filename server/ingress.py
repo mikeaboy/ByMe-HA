@@ -37,9 +37,14 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
 
     home = getattr(getattr(sync, "directory", None), "home", None) if enabled else None
 
-    def home_panel():
+    def is_owner(request):
+        return bool(home and request.headers.get_all("X-Remote-User-Id") == [home.credentials.owner])
+
+    def home_panel(request):
         if not home:
-            return "<h2>智慧家庭權限</h2><p>未啟用。請參閱商店說明設定專用帳號與管理密碼。</p>"
+            ident = request.headers.get("X-Remote-User-Id","")
+            hint = f"<p>目前 HA 使用者 ID　<code>{ident}</code></p>" if re.fullmatch("[0-9a-f]{32}",ident) else ""
+            return hint+"<h2>智慧家庭權限</h2><p>"+escape(getattr(sync,"home_error","未啟用。請設定 home_owner_id 與 home_tls_host。"))+"</p>"
         try:
             return home.render(csrf, sync.directory.snapshot()["cards"])
         except Exception:
@@ -112,17 +117,19 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
             pass
 
         def do_POST(self):
-            if self.client_address[0] != SUPERVISOR or self.path != "/":
+            if self.client_address[0] != SUPERVISOR or self.path != "/" or (home and not is_owner(self)):
                 return self.send_error(403)
             lengths = self.headers.get_all("Content-Length", [])
             if (self.headers.get_all("Transfer-Encoding") or len(lengths)!=1 or
-                    not re.fullmatch("[0-9]{1,3}",lengths[0]) or
+                    not re.fullmatch("[0-9]{1,4}",lengths[0]) or int(lengths[0])>4096 or
                     self.headers.get_content_type()!="application/x-www-form-urlencoded"):
                 return self.send_error(400)
             fields = parse_qs(self.rfile.read(int(lengths[0])).decode("ascii","replace"))
             if fields.get("csrf") != [csrf] or len(fields.get("action",[]))!=1:
                 return self.send_error(403)
             action = fields["action"][0]
+            if int(lengths[0])>999 and action!="ha-create":
+                return self.send_error(400)
             if cleanup and action in ("review","remove") and len(fields.get("selection",[]))==1:
                 selection = fields["selection"][0]
                 try:
@@ -160,6 +167,12 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                     message = home.admin(fields)
                 except Exception:
                     return self.render("", home_note="操作未完成，請檢查密碼、權限與同步狀態並重新整理。")
+                if action in ("ha-create","ha-forget","ha-reset"):
+                    self.send_response(303)
+                    self.send_header("Location","./#home")
+                    self.send_header("Cache-Control","no-store")
+                    self.end_headers()
+                    return
                 return self.render("", home_note=message)
             if action=="invite":
                 try:code = devices.invite(name,place,fields.get("readonly")==["1"])
@@ -187,7 +200,7 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
             self.render("")
 
         def render(self, result, cleanup_result="", home_note=""):
-            if self.client_address[0] != SUPERVISOR:
+            if self.client_address[0] != SUPERVISOR or (home and not is_owner(self)):
                 self.send_error(403)
                 return
             if vault and self.path == "/recipient.der":
@@ -225,10 +238,10 @@ background:#f3f6f5;color:#143f41}}article{{background:white;padding:1.5em;border
 .naming{{display:grid;gap:.65em;padding:.8em 0}}.naming input{{box-sizing:border-box;width:100%;font:inherit;padding:.55em;margin-top:.25em;border-radius:.45em;border:1px solid #aec8c6}}
 .device{{border-top:1px solid #c3dad8;padding:1em 0;overflow-wrap:anywhere}}.device summary{{cursor:pointer;color:#156461}}.device>form button{{color:#9c3026;background:white;border:1px solid #e6c4bf;border-radius:.5em;margin-top:.8em}}
 select{{max-width:100%;font:inherit;padding:.5em}}button{{font:inherit;padding:.6em;margin:.2em 0}}code{{overflow-wrap:anywhere;user-select:all}}p{{line-height:1.65;overflow-wrap:anywhere}}a{{color:#156461}}small{{color:#7e5028}}</style>
-<article><small>HA 商店安裝 · 0.8.0-dev.48</small><h1>ByMe Server</h1>
+<article><small>HA 商店安裝 · 0.8.0-dev.49</small><h1>ByMe Server</h1>
 <p>訊息服務　{chat}</p><p>本機測試 MCP 端點（{len(active)} 戶）　{auth}</p>
 <h2>手機與 Mac 連線</h2>{controls(result)}
-<div id="home"><strong>{escape(home_note)}</strong>{home_panel()}</div>
+<div id="home"><strong>{escape(home_note)}</strong>{home_panel(self)}</div>
 {cleanup_controls(files,cleanup_result)}
 <h2>加密副本</h2><p>{note}</p><p>移轉副本不派送訊息。</p>
 <p>版本更新　由 HA 應用程式商店管理</p><hr><p>{'已載入住戶副本至本機隔離路由；外部訊息派送及 Tunnel 尚未啟用。' if imported else '新住戶可在私聊中設定 MCP 訂閱。已訂閱的成員可收到新版私訊與群聊。智慧家庭另行授權。'}</p>

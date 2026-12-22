@@ -1,7 +1,7 @@
 name: ByMe Server
 slug: byme_server
 description: 支援逐戶授權的 AI 私訊訂閱，測試版。
-version: "0.8.0-dev.48"
+version: "0.8.0-dev.49"
 arch: [aarch64]
 startup: application
 boot: manual
@@ -9,8 +9,8 @@ init: false
 options:
   isolated_import_preview: false
 schema:
-  home_token: "password?"
-  home_password: "password?"
+  home_owner_id: "str?"
+  home_tls_host: "str?"
   cleanup_password: "password?"
   mac_test_host: "str?"
   import_sha256: "str?"
@@ -20,3 +20,6 @@ map:
 ingress: true
 ingress_port: 8099
 panel_icon: mdi:forum-outline
+backup_exclude:
+  - "byme-home.key"
+  - ".home-tmp-*"

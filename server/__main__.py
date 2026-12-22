@@ -61,12 +61,19 @@ def run(root, stop, ready=None, ingress=False, *, residents=DEMO, test_transport
         if host:
             from .subscriptions import Subscriptions
             links=Subscriptions(sync.directory,host)
-            token = options.get("home_token") or ""
-            password = options.get("home_password") or ""
-            if (ingress and imported_bundle is None and token and 16 <= len(password) <= 64
-                    and password not in (token, options.get("cleanup_password"))):
-                from .home import Home
-                home = Home(sync.directory, token, password)
+            from .home_secrets import HomeSecrets
+            from .home import Home
+            credentials = None
+            if options.get("home_token") or options.get("home_password"):
+                sync.home_error = "請清空舊憑證並在 HA 撤銷舊權杖，重新啟動後再設定。"
+            elif ingress and imported_bundle is None and options.get("home_owner_id"):
+                try:
+                    credentials = HomeSecrets("/data", options["home_owner_id"],
+                                              options.get("home_tls_host") or "")
+                except ValueError:
+                    sync.home_error = "請檢查指定的 HA 使用者 ID 及 Core TLS 主機。"
+            if credentials:
+                home = Home(sync.directory, credentials)
                 sync.directory.home = home
                 watcher = threading.Thread(target=home.watch, args=(stop,), daemon=True)
                 watcher.start()

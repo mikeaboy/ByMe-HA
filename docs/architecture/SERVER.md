@@ -13,3 +13,5 @@
 ## 智慧家庭
 
 [Home](../../server/home.py) 在同一個 ByMe Server 程序內處理設備同步、授權與稽核。私有 MCP 能讀取授權狀態及提出燈具申請。只有 Ingress 的單次核准流程能呼叫燈具服務。[操作限制](../operations/SECURITY.md)
+
+[憑證儲存](../../server/home_secrets.py)與 Home 共用程序。Ingress 僅負責建立或清除憑證。每次 WSS 連線前自動解密，核准操作另行查驗密碼。

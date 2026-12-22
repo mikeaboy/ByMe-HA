@@ -9,11 +9,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import patch
-from urllib.request import urlopen
+from urllib.request import urlopen, Request
 from urllib.parse import urlencode
 from urllib.error import HTTPError
 
 from server import home, ingress, mcp
+from server.home_secrets import HomeSecrets
 
 ROOM = 'direct:'+'a'*24
 OTHER = 'direct:'+'b'*24
@@ -57,13 +58,15 @@ class PolicyTest(unittest.TestCase):
         self.directory = NS(path=path, links=NS(links=links), lock=threading.RLock(),
                             snapshot=lambda:dict(cards=self.cards,chat_only=[]))
         self.guard = links[ROOM].guard
-        self.h = home.Home(self.directory, "fake", SECRET, self.connection)
+        self.vault = HomeSecrets(path.parent, "a"*32, "ha.invalid:8123")
+        self.vault.create("T"*64, SECRET, SECRET)
+        self.h = home.Home(self.directory, self.vault, self.connection)
         self.directory.home = self.h
         self.h.refresh()
         self.key = next(iter(self.live))
 
     @contextmanager
-    def connection(self, token):
+    def connection(self, token, url):
         yield self.live, lambda e,op:self.sent.append((e.eid,op))
 
     def form(self, action, **kw):
@@ -162,7 +165,7 @@ class PolicyTest(unittest.TestCase):
     def test_stop_and_restart(self):
         self.allow("rw")
         self.h.admin(self.form("stop"))
-        self.h=home.Home(self.directory,"fake",SECRET,self.connection)
+        self.h=home.Home(self.directory,self.vault,self.connection)
         self.h.refresh()
         self.assertRaises(KeyError,self.read)
 
@@ -185,6 +188,12 @@ class PolicyTest(unittest.TestCase):
                 t.start()
                 try:
                     url=f"http://127.0.0.1:{app.server_port}/"
+                    for headers in ({},{"X-Remote-User-Id":"b"*32}):
+                        with self.assertRaises(HTTPError) as ex:
+                            urlopen(Request(url,headers=headers))
+                        self.assertEqual(ex.exception.code,403)
+                    public=url
+                    url=Request(public,headers={"X-Remote-User-Id":self.vault.owner})
                     page=urlopen(url).read().decode()
                     self.assertIn("&lt;svg&gt;",page)
                     self.assertNotIn(SECRET,page)
@@ -193,6 +202,9 @@ class PolicyTest(unittest.TestCase):
                         urlopen(url,urlencode(f,doseq=True).encode())
                     self.assertEqual(ex.exception.code,403)
                     f["csrf"]=re.search('name="csrf" value="([^"]+)"',page)[1]
+                    with self.assertRaises(HTTPError) as ex:
+                        urlopen(public,urlencode(f,doseq=True).encode())
+                    self.assertEqual(ex.exception.code,403)
                     result=urlopen(url,urlencode(f,doseq=True).encode()).read().decode()
                     self.assertIn("停止開放",result)
                 finally:
@@ -230,7 +242,7 @@ class PolicyTest(unittest.TestCase):
             ws.recv.side_effect=['{"type":"auth_required"}','{"type":"auth_ok"}',
                                  '{"type":"result","success":true,"id":1,"result":{"is_admin":true}}']
             with self.assertRaises(PermissionError):
-                with home.session("fake"):
+                with home.session("fake",self.vault.url):
                     self.fail()
             self.assertEqual(ws.send.call_count,2)
 
@@ -258,8 +270,8 @@ class PolicyTest(unittest.TestCase):
             real=home.connect
             url="ws://127.0.0.1:%d/api/websocket"%server.socket.getsockname()[1]
             try:
-                with patch.object(home,"connect",lambda target,**opts:real(url,**opts)):
-                    with home.session("fake") as (items,send):
+                with patch.object(home,"connect",lambda target,ssl,**opts:real(url,**opts)):
+                    with home.session("fake",self.vault.url) as (items,send):
                         e=next(iter(items.values()))
                         self.assertEqual(e.state,"on")
                         send(e,"off")
@@ -270,3 +282,36 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(len(actions),1)
         self.assertEqual(actions[0]["target"],{"entity_id":LIGHT})
         self.assertEqual(actions[0]["service"],"turn_off")
+
+    def test_lost_key_disables_cached_state_and_approval(self):
+        self.allow("rw")
+        confirm = self.ask()
+        self.vault.key.unlink()
+        self.assertRaises(PermissionError, self.read)
+        self.h.refresh()
+        self.assertFalse(self.h.pending)
+        self.assertFalse(self.sent)
+        self.assertIn("RESET",self.h.render("csrf",self.cards))
+        self.h.admin(self.form("reset",secret="RESET"))
+        self.assertTrue(self.vault.empty())
+        self.assertRaises(PermissionError, self.h.admin, confirm)
+
+    def test_restart_without_password(self):
+        self.allow("r")
+        again = HomeSecrets(self.directory.path.parent,self.vault.owner,"ha.invalid:8123")
+        self.h = home.Home(self.directory,again,self.connection)
+        self.h.refresh()
+        self.assertEqual(self.read()["state"], "off")
+        self.assertRaises(PermissionError,self.h.admin,self.form("reset",secret="RESET"))
+
+    def test_remove_then_create(self):
+        self.allow("r")
+        self.h.admin(self.form("forget",confirm_remove="DELETE"))
+        self.assertFalse(self.h.fresh())
+        self.assertIn('name="token"',self.h.render("csrf",self.cards))
+        with patch.object(home.threading,"Thread"):
+            self.h.admin(self.form("create",token="X"*100,confirm=SECRET))
+        self.h.refresh()
+        self.assertEqual(self.vault.token(),"X"*100)
+        self.assertRaises(KeyError,self.read)
+        self.assertNotIn("X"*100,self.h.render("csrf",self.cards))

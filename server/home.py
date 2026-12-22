@@ -2,7 +2,7 @@
 from contextlib import contextmanager, closing
 from dataclasses import dataclass
 from hashlib import sha256
-import hmac
+import ssl
 import json
 import math
 import re
@@ -71,9 +71,10 @@ def catalog(registry, states, source):
 
 
 @contextmanager
-def session(token):
-    # Fixed HA app network destination. Never accept a URL or credentials from MCP.
-    with connect("ws://homeassistant:8123/api/websocket", proxy=None, open_timeout=4,
+def session(token, url):
+    if not url.startswith("wss://"):
+        raise PermissionError()
+    with connect(url, ssl=ssl.create_default_context(), proxy=None, open_timeout=4,
                  close_timeout=1, max_size=16*1024*1024) as ws:
         def receive(expected):
             reply = json.loads(ws.recv(timeout=5))
@@ -110,10 +111,10 @@ def session(token):
 
 
 class Home:
-    def __init__(self, directory, token, password, connector=session):
+    def __init__(self, directory, credentials, connector=session):
         self.directory = directory
-        self.open = lambda: connector(token)
-        self.password = password.encode()
+        self.credentials = credentials
+        self.open = lambda: connector(credentials.token(), credentials.url)
         self.lock = threading.RLock()
         self.sync = threading.Lock()
         self.items = {}
@@ -163,13 +164,27 @@ class Home:
         self.pending.clear()
 
     def fresh(self):
-        return bool(self.updated and time.monotonic()-self.updated < 120)
+        if not self.updated or time.monotonic()-self.updated >= 120:
+            return False
+        try:
+            self.credentials.token()
+            return True
+        except Exception:
+            self.updated = 0
+            self.invalidate()
+            return False
 
     def refresh(self):
         with self.sync:
+            with self.lock:
+                if self.credentials.empty():
+                    return
+                revision = self.revision
             try:
                 with self.open() as (items, _):
                     with self.lock, self.db() as db:
+                        if revision != self.revision:
+                            return
                         if self.items.keys() != items.keys():
                             self.invalidate()
                         for k, in db.execute("SELECT k FROM ha_open").fetchall():
@@ -233,6 +248,20 @@ class Home:
             self.record(db, room, e.eid, "申請 "+args["action"])
             return {"status": "pending_owner_approval", "expires_in": 60}
 
+    def clear_permissions(self):
+        self.invalidate()
+        self.updated = 0
+        self.items = {}
+        with self.db() as db:
+            db.execute("DELETE FROM ha_open")
+            db.execute("DELETE FROM ha_grants")
+            self.record(db, "-", "-", "重設設備憑證與權限")
+
+    def forget(self):
+        self.clear_permissions()
+        self.credentials.remove()
+        return "已移除本機憑證與授權。請另至 HA 撤銷該權杖。"
+
     def admin(self, fields):
         def one(k):
             v, = fields[k]
@@ -240,10 +269,30 @@ class Home:
         action = one("action")
         with self.lock:
             now = time.monotonic()
-            if now < self.retry or not hmac.compare_digest(self.password, one("secret").encode()):
-                if now >= self.retry:
-                    self.retry = now+3
+            if now < self.retry or one("revision") != self.revision:
                 raise PermissionError()
+            if action == "ha-reset" and one("secret") == "RESET":
+                # Only recover a broken pair. Valid credentials always require password.
+                try:
+                    self.credentials.token()
+                except Exception:
+                    return self.forget()
+                raise PermissionError()
+            self.retry = now+3
+            if action == "ha-create":
+                if not self.credentials.empty():
+                    raise PermissionError()
+                self.clear_permissions()
+                self.credentials.create(one("token"), one("secret"), one("confirm"))
+                self.retry = 0
+                threading.Thread(target=self.refresh, daemon=True).start()
+                return "已加密儲存。請重新整理確認同步結果。"
+            self.credentials.verify(one("secret"))
+            self.retry = 0
+            if action == "ha-forget":
+                if one("confirm_remove") != "DELETE":
+                    raise PermissionError()
+                return self.forget()
             if action == "ha-stop":
                 self.invalidate()
                 with self.db() as db:
@@ -321,9 +370,18 @@ class Home:
                     +submit+'</form>')
 
         with self.lock, self.db() as db:
+            prefix = "<h2>智慧家庭權限</h2><p>HA Core · "+escape(self.credentials.url)+"</p>"
+            if self.credentials.empty():
+                return prefix + "<p>請確認上方是自己的 HA，並透過可信 HTTPS 管理頁設定。管理密碼 16–64 字，重啟自動解密。</p>" + form({}, [("create","加密儲存")],
+                    '<input required type="password" autocomplete="off" name="token" maxlength="2048" placeholder="非管理員長期權杖">'
+                    '<input required type="password" autocomplete="new-password" name="confirm" placeholder="再次輸入管理密碼">')
+            try:
+                self.credentials.token()
+            except Exception:
+                return prefix + "<p>無法解密，已停止設備操作。請先核對原主機及屋主 ID。如需清除憑證和權限，請先撤銷舊權杖，再於密碼欄輸入 RESET。</p>"+form({}, [("reset","清除損壞的憑證與權限")])
             opened = {k for k, in db.execute("SELECT k FROM ha_open")}
             status = "清單已同步" if self.fresh() else "同步尚未完成或失效，禁止讀取與控制"
-            out = ['<section><h2>智慧家庭權限</h2>', status,
+            out = ['<section>'+prefix, status,
                    '<p>每分鐘同步，重新整理頁面查看。開放後再逐戶設定。控制僅能申請燈具開關，須於 60 秒內核准。變更權限會取消所有待核准請求。</p>',
                    form({}, [("stop","緊急撤銷全部授權")])]
             for room, (rid,key,_,op,until) in self.pending.items():
@@ -363,4 +421,6 @@ class Home:
             out.append("<details><summary>最近 20 筆紀錄 · UTC</summary>")
             for at,room,eid,op in db.execute("SELECT * FROM ha_audit ORDER BY rowid DESC LIMIT 20"):
                 out.append("<p>"+escape(f"{time.strftime('%m-%d %H:%M', time.gmtime(at))} {room[-8:]} {eid} {op}")+"</p>")
+            out.append('</details><details><summary>更換或移除權杖</summary><p>清除後須重新授權所有設備，並另至 HA 撤銷舊權杖。</p>')
+            out.append(form({}, [("forget","清除憑證與授權")], '<input required name="confirm_remove" placeholder="輸入 DELETE">'))
             return "".join(out)+"</details></section>"
