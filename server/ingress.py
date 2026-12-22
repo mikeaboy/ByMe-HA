@@ -166,7 +166,7 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                 try:
                     message = home.admin(fields)
                 except Exception:
-                    return self.render("", home_note="操作未完成，請檢查密碼、權限與同步狀態並重新整理。")
+                    return self.render("", home_note="操作未完成，請重新整理並檢查確認文字、權杖格式與權限。")
                 if action in ("ha-create","ha-forget","ha-reset"):
                     self.send_response(303)
                     self.send_header("Location","./#home")
@@ -238,7 +238,7 @@ background:#f3f6f5;color:#143f41}}article{{background:white;padding:1.5em;border
 .naming{{display:grid;gap:.65em;padding:.8em 0}}.naming input{{box-sizing:border-box;width:100%;font:inherit;padding:.55em;margin-top:.25em;border-radius:.45em;border:1px solid #aec8c6}}
 .device{{border-top:1px solid #c3dad8;padding:1em 0;overflow-wrap:anywhere}}.device summary{{cursor:pointer;color:#156461}}.device>form button{{color:#9c3026;background:white;border:1px solid #e6c4bf;border-radius:.5em;margin-top:.8em}}
 select{{max-width:100%;font:inherit;padding:.5em}}button{{font:inherit;padding:.6em;margin:.2em 0}}code{{overflow-wrap:anywhere;user-select:all}}p{{line-height:1.65;overflow-wrap:anywhere}}a{{color:#156461}}small{{color:#7e5028}}</style>
-<article><small>HA 商店安裝 · 0.8.0-dev.51</small><h1>ByMe Server</h1>
+<article><small>HA 商店安裝 · 0.8.0-dev.52</small><h1>ByMe Server</h1>
 <p>訊息服務　{chat}</p><p>本機測試 MCP 端點（{len(active)} 戶）　{auth}</p>
 <h2>手機與 Mac 連線</h2>{controls(result)}
 <div id="home"><strong>{escape(home_note)}</strong>{home_panel(self)}</div>

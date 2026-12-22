@@ -32,7 +32,7 @@
 
 ## 智慧家庭授權
 
-本功能預設關閉。啟用條件和撤銷步驟見[商店說明](../../server/DOCS.md)。只在已設定專屬入口、非移轉預覽的 HA 服務啟用。沒有新增公開 HTTP 控制端點。設備管理表單限既有 Supervisor Ingress，POST 驗證 CSRF 與獨立管理密碼。智慧家庭啟用時，整個管理頁只接受 Supervisor 來源且 X-Remote-User-Id 唯一符合指定 ID 的請求。初次建立憑證以屋主身分與 CSRF 保護。
+本功能預設關閉。啟用條件和撤銷步驟見[商店說明](../../server/DOCS.md)。只在已設定專屬入口、非移轉預覽的 HA 服務啟用。沒有新增公開 HTTP 控制端點。設備管理表單限既有 Supervisor Ingress，POST 驗證 CSRF 與表單版本，不另設管理密碼。智慧家庭啟用時，整個管理頁只接受 Supervisor 來源且 X-Remote-User-Id 唯一符合指定 ID 的請求。初次建立憑證以屋主身分與 CSRF 保護。
 
 ### 決策順序
 

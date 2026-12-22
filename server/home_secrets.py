@@ -60,7 +60,10 @@ class HomeSecrets:
     def empty(self):
         return not any(os.path.lexists(p) for p in (self.key, self.path))
 
-    def create(self, token, password, confirm):
+    def create(self, token, password=None, confirm=None):
+        if password is None and confirm is None:
+            # Preserve the BHA2 layout for existing installations.
+            password = confirm = secrets.token_hex(32)
         if (not self.empty() or password != confirm or password == token
                 or not 16 <= len(password) <= 64 or not password.strip()
                 or not re.fullmatch(r"[A-Za-z0-9._~-]{32,2048}", token)):

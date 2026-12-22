@@ -73,7 +73,7 @@ class PolicyTest(unittest.TestCase):
         with self.h.db() as db:
             binding = self.h.identity(db, ROOM)
         return {k:[v] for k,v in dict({"action":"ha-"+action,"room":ROOM,"key":self.key,
-                    "revision":self.h.revision,"secret":SECRET,"binding":binding}, **kw).items()}
+                    "revision":self.h.revision,"binding":binding}, **kw).items()}
 
     def allow(self, mode):
         self.h.admin(self.form("open"))
@@ -225,8 +225,21 @@ class PolicyTest(unittest.TestCase):
         self.h.admin(f)
         self.assertFalse(self.sent)
 
-    def test_bad_password(self):
-        self.assertRaises(PermissionError,self.h.admin,self.form("open",secret="wrong"))
+    def test_owner_recovery_after_auth_failure(self):
+        self.h.open = lambda: (_ for _ in ()).throw(PermissionError())
+        self.h.refresh()
+        form = self.form("forget",confirm_remove="DELETE")
+        self.h.refresh()
+        self.assertNotIn("管理密碼",self.h.render("csrf",self.cards))
+        self.assertRaises(PermissionError,self.h.admin,dict(form,confirm_remove=[""]))
+        self.h.admin(form)
+        self.assertTrue(self.h.credentials.empty())
+        with patch("threading.Thread.start"):
+            self.h.admin(self.form("create",token="  "+"X"*100+"  "))
+        self.assertEqual(self.h.credentials.token(),"X"*100)
+
+    def test_stale_revision(self):
+        self.assertRaises(PermissionError,self.h.admin,self.form("open",revision="stale"))
         with self.h.db() as db:
             self.assertFalse(db.execute("SELECT * FROM ha_open").fetchall())
 

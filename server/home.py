@@ -144,7 +144,7 @@ def session(token, url, progress=lambda n: None):
         def receive(expected):
             reply = json.loads(ws.recv(timeout=5))
             if expected == "auth_ok" and reply.get("type") == "auth_invalid":
-                raise SyncFailure("AUTH_INVALID · HA 拒絕權杖，請核對專用帳號與權杖是否仍有效。")
+                raise SyncFailure("AUTH_INVALID · HA 拒絕權杖，請確認權杖由此 HA 核發且未撤銷。可在下方「更換或移除權杖」清除後重設。")
             if reply.get("type") != expected:
                 raise PermissionError()
             return reply
@@ -215,7 +215,6 @@ class Home:
         self.next_request = {}
         self.updated = 0
         self.revision = secrets.token_hex(12)
-        self.retry = 0
         self.path = directory.path
         with self.db() as db:
             db.executescript("""
@@ -309,8 +308,9 @@ class Home:
                             self.failure = "CHANGED · 設定已變更，請重新同步。"
                         return
                     self.failure = diagnosis(self.step, exc)
+                    if self.updated or self.pending:
+                        self.invalidate()
                     self.updated = 0
-                    self.invalidate()
 
     def manual_refresh(self):
         try:
@@ -412,7 +412,7 @@ class Home:
         action = one("action")
         with self.lock:
             now = time.monotonic()
-            if now < self.retry or one("revision") != self.revision:
+            if one("revision") != self.revision:
                 raise PermissionError()
             if action == "ha-refresh":
                 if self.manual or self.sync.locked() or now < self.cooldown:
@@ -422,23 +422,18 @@ class Home:
                 threading.Thread(target=self.manual_refresh, daemon=True).start()
                 return "已開始同步，請稍後重新整理結果。"
             if action == "ha-reset" and one("secret") == "RESET":
-                # Only recover a broken pair. Valid credentials always require password.
                 try:
                     self.credentials.token()
                 except Exception:
                     return self.forget()
                 raise PermissionError()
-            self.retry = now+3
             if action == "ha-create":
                 if not self.credentials.empty():
                     raise PermissionError()
                 self.clear_permissions()
-                self.credentials.create(one("token"), one("secret"), one("confirm"))
-                self.retry = 0
+                self.credentials.create(one("token").strip())
                 threading.Thread(target=self.refresh, daemon=True).start()
                 return "已加密儲存。請重新整理確認同步結果。"
-            self.credentials.verify(one("secret"))
-            self.retry = 0
             if action == "ha-forget":
                 if one("confirm_remove") != "DELETE":
                     raise PermissionError()
@@ -516,19 +511,17 @@ class Home:
             hidden = "".join(f'<input type="hidden" name="{k}" value="{escape(v)}">' for k,v in params.items())
             submit = "".join(f'<button name="action" value="ha-{k}">{v}</button>' for k,v in buttons)
             return (f'<form method="post" action="./#home">{hidden}{select}'
-                    '<input type="password" required name="secret" autocomplete="off" placeholder="設備管理密碼">'
                     +submit+'</form>')
 
         with self.lock, self.db() as db:
             prefix = "<h2>智慧家庭權限</h2><p>HA Core · "+escape(self.credentials.url)+"</p>"
             if self.credentials.empty():
-                return prefix + "<p>請確認上方是自己的 HA，並透過可信 HTTPS 管理頁設定。管理密碼 16–64 字，重啟自動解密。</p>" + form({}, [("create","加密儲存")],
-                    '<input required type="password" autocomplete="off" name="token" maxlength="2048" placeholder="非管理員長期權杖">'
-                    '<input required type="password" autocomplete="new-password" name="confirm" placeholder="再次輸入管理密碼">')
+                return prefix + "<p>請確認上方是自己的 HA，並透過可信 HTTPS 管理頁設定。僅限指定 HA 屋主操作，重啟自動解密。</p>" + form({}, [("create","加密儲存")],
+                    '<input required type="password" autocomplete="off" name="token" placeholder="非管理員長期權杖"><a href="./#home">取消</a>')
             try:
                 self.credentials.token()
             except Exception:
-                return prefix + "<p>LOCAL_KEY · 無法解密，已停止設備操作。請先核對原主機及屋主 ID。如需清除憑證和權限，請先撤銷舊權杖，再於密碼欄輸入 RESET。</p>"+form({}, [("reset","清除損壞的憑證與權限")])
+                return prefix + "<p>LOCAL_KEY · 無法解密，已停止設備操作。請先核對原主機及屋主 ID。如需清除憑證和權限，請先撤銷舊權杖，再於確認欄輸入 RESET。</p>"+form({}, [("reset","清除損壞的憑證與權限")], '<input required name="secret" placeholder="輸入 RESET">')
             opened = {k for k, in db.execute("SELECT k FROM ha_open")}
             status = "清單已同步" if self.fresh() else "同步尚未完成或失效，禁止讀取與控制"
             out = ['<section>'+prefix, status, self.diagnostics(csrf),
