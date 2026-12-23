@@ -1,6 +1,6 @@
 # ByMe Server 文件
 
-[Antigravity CLI 配對與通訊](api/ANTIGRAVITY.md)
+[共用住戶功能表與接入標準](https://github.com/mikeaboy/byme/blob/main/docs/architecture/AGENT_SPEC.md) · [桌面 CLI 配對與通訊](api/ANTIGRAVITY.md)
 
 | 工作 | 文件 | 驗證出口 |
 | --- | --- | --- |
