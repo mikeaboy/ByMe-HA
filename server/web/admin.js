@@ -135,3 +135,22 @@ for (const form of document.querySelectorAll('.grants')) {
     }
   } catch {}
 }
+
+async function refreshCliStatus() {
+  if (current?.id !== 'people' || document.hidden || refreshCliStatus.busy) return;
+  const rows = document.querySelectorAll('[data-cli]');
+  if (!rows.length) return;
+  refreshCliStatus.busy = true;
+  try {
+    const res = await fetch('./cli-status', {cache:'no-store', signal:AbortSignal.timeout(6000)});
+    if (!res.ok) throw Error();
+    const data = await res.json();
+    for (const row of rows) row.textContent = data[row.dataset.cli] || '已解除連結';
+  } catch {
+    for (const row of rows) row.textContent = '狀態同步中斷';
+  } finally {
+    refreshCliStatus.busy = false;
+  }
+}
+setInterval(refreshCliStatus, 4000);
+window.addEventListener('hashchange', refreshCliStatus);

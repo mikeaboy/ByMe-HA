@@ -88,7 +88,7 @@ class Directory:
                 info=agy.report(db,k)
                 if not info["groups"]:private_only.append(k)
                 presence[k]="online" if info["online"] else "offline"
-                live[k]=dict(label=info["work"],connection=info["connection"],
+                live[k]=dict(label=info["work"],connection=info["connection"],detail=info["detail"],replied=info["replied"],
                              at=info["at"] if info["online"] else info["last_seen"] or info["at"])
             linked={r[0] for r in db.execute("SELECT room FROM private_links")} if self.links else set()
             providers={k:agy.provider_for(db,k) for k in cli}

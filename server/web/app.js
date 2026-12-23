@@ -226,7 +226,7 @@ function activityLine(k,short=false){
  if(!a||!healthy)return '';
  const who=a.member?name(a.member):'';
  const when=!short&&a.at?at(a.at).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):'';
- return [who,a.label,when,short?"":a.detail].filter(Boolean).join(' · ');
+ return [who,a.detail&&directory.agy_rooms?.includes(k)?a.detail:a.label,when,short||directory.agy_rooms?.includes(k)?'':a.detail].filter(Boolean).join(' · ');
 }
 function sourcePrefix(k){
  const source=directory.sources?.[k];
@@ -252,7 +252,9 @@ function signal(){
   const info=directory.live?.[room];
   const online=directory.presence?.[room]==='online';
   connection.textContent=healthy?(info?.connection||(online?'已連線':residentState(room))):'重連中';
-  sheet.querySelector('.cli-work').textContent=healthy&&online?(info?.label||residentState(room)):residentState(room);
+  sheet.querySelector('.cli-work').textContent=healthy?(info?.detail||info?.label||residentState(room)):'重連中';
+  const last=sheet.querySelector('.cli-replied');
+  if(last&&info)last.textContent=info.replied?at(info.replied).toLocaleString('zh-TW',{hour12:false}):'尚無紀錄';
  }
  const live=head.querySelector('.live-status');
  if(live){
@@ -492,7 +494,7 @@ async function center(op='resident_check',event,extra={}){
  const stamp=v=>v?new Date(typeof v==='number'?1000*v:v).toLocaleString('zh-TW',{hour12:false}):'尚無紀錄';
  const line=(title,value,cls='')=>div('check-line',el('span','',title),el('strong',cls,value));
  if(d.agy)return box(name(k)+' · '+(inviteSources[d.provider]||'Antigravity CLI'),
-  line('連線',d.connection,'cli-connection'),line('工作',d.work,'cli-work'),line('群聊',d.groups?'已開啟':'未開啟'),
+  line('連線',d.connection,'cli-connection'),line('工作',d.detail||d.work,'cli-work'),line('最近成功回覆',stamp(d.replied),'cli-replied'),line('群聊',d.groups?'已開啟':'未開啟'),
   el('p','hint','可傳送文字、圖片或文字附件測試。電腦和 CLI 需保持運作。'),
   button('重新整理',()=>center(),'primary'),['claude','codex'].includes(d.provider)?el('p','hint','請在原 Mac 的住戶管理登入或更改模型。'):button('重新配對',()=>agySetup(k),'soft'),
   button('撤銷 CLI',()=>confirmAction('撤銷 CLI？','現有配對和處理中的回覆將失效。',async()=>{

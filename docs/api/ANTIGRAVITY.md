@@ -43,3 +43,9 @@ POST /v1/directory 先 invite，再用 ticket 與 source（agy、claude、mcp）
 ## Codex 回合中止（dev.77）
 
 fail 可帶 reason 為 cancelled 或 timeout。僅結束匹配中的事件，不清除配對，不重送先前訊息。CLI 執行失敗另顯示異常。
+
+## 跨端工作狀態（dev.78）
+
+Codex 的 beat 可帶本次 id 及 phase。僅當事件與配對相符且未逾時，才採用 auth、launch、thread、accepted、generating、finalizing 或 sending。只保留最新狀態，心跳不延長工作期限。fail 可回報 workspace、login、connection 或 timeout。停止後保留最近異常原因，重新配對或新回合清除。
+
+cli_progress 依住戶保存階段、錯誤代碼與最近成功回覆的 Unix 時間。目錄 live 與 resident_check 回傳 detail 及 replied。只計更新後成功送出的回答，排除略過、取消和 notice。Ingress 的 GET /cli-status 使用原有頁面權限，只回傳顯示摘要，不含訊息、憑證或模型內部推理。

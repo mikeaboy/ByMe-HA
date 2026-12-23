@@ -109,6 +109,16 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
             lines.append("<p>尚未配對</p>")
         return "".join(lines)
 
+    def cli_summary(snap):
+        rows={}
+        for room in snap.get("agy_rooms",[]):
+            info=snap["live"][room]
+            stamp=info.get("replied")
+            when=datetime.fromtimestamp(stamp,timezone(timedelta(hours=8))).strftime("%Y/%m/%d %H:%M:%S") if stamp else "尚無紀錄"
+            rows[room]=" · ".join(filter(None,(snap["sources"][room],info["connection"],info["detail"] or info["label"],
+                                                "最近成功回覆 "+when)))
+        return rows
+
     def residents():
         if not enabled:
             return "<p>請先設定 Mac 連線入口。</p>"
@@ -116,10 +126,11 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
         directory=getattr(sync,"directory",None)
         if directory:
             snap=directory.snapshot()
+            summaries=cli_summary(snap)
             if snap["cards"]: lines.append("<h2>任務權限</h2><p>改為僅聊天會取消待辦任務並停用主動通知。無法中止已啟動的外部操作。</p>")
             for room,card in snap["cards"].items():
                 if room in snap.get("agy_rooms",[]):
-                    lines.append("<p>"+escape(card["name"])+" · Antigravity CLI 僅文字聊天</p>")
+                    lines.append(f'<p><b>{escape(card["name"])}</b> · 僅聊天<br><span data-cli="{escape(room)}">{escape(summaries[room])}</span></p>')
                     continue
                 locked=room in snap["chat_only"]
                 label = escape(card["name"]) + (" · 僅聊天" if locked else " · 可接任務")
@@ -238,6 +249,15 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
         def render(self, result, cleanup_result="", home_note=""):
             if self.client_address[0] != SUPERVISOR or (home and not is_owner(self)):
                 self.send_error(403)
+                return
+            if self.command=="GET" and self.path=="/cli-status" and enabled:
+                body=json.dumps(cli_summary(sync.directory.snapshot())).encode()
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Cache-Control","no-store")
+                self.send_header("Content-Length",str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
                 return
             if vault and self.path == "/recipient.der":
                 self.send_response(200)

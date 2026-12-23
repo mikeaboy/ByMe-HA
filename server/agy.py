@@ -15,8 +15,19 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS agy(
  event TEXT, target TEXT, seq INTEGER, deadline REAL, status TEXT, changed REAL)"""
 
 
+PHASES={"auth":"檢查 ChatGPT 登入","launch":"啟動 Codex","thread":"等待 Codex 接收",
+        "accepted":"Codex 已接收訊息，等待模型回覆","generating":"正在生成回覆",
+        "finalizing":"已收到文字，等待完成確認","sending":"正在回傳 HA"}
+ISSUES={"workspace":"工作區授權失敗（401）","login":"請重新確認登入","connection":"Codex 連線異常",
+        "timeout":"模型無回應（逾時）","failed":"CLI 執行失敗"}
+
+
 def install(db):
     db.execute(SCHEMA)
+    db.execute("""CREATE TABLE IF NOT EXISTS cli_progress(
+        room TEXT PRIMARY KEY,phase TEXT,issue TEXT,replied REAL)""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_cli_progress AFTER DELETE ON cards
+                  BEGIN DELETE FROM cli_progress WHERE room=old.room; END""")
     db.execute("CREATE TABLE IF NOT EXISTS agy_desktops(room TEXT PRIMARY KEY, owner TEXT NOT NULL)")
     if "provider" not in {row[1] for row in db.execute("PRAGMA table_info(agy_desktops)")}:
         db.execute("ALTER TABLE agy_desktops ADD COLUMN provider TEXT NOT NULL DEFAULT 'agy'")
@@ -68,6 +79,7 @@ def manage(db, room, op, groups=False, owner=None, provider="agy"):
     db.execute("DELETE FROM turn_results WHERE member=?",(room,))
     db.execute("DELETE FROM agy WHERE room=?",(room,))
     if op=="agy_revoke":
+        db.execute("DELETE FROM cli_progress WHERE room=?",(room,))
         return {"ok":True}
     code=secrets.token_urlsafe(24)
     now=time.time()
@@ -93,7 +105,10 @@ def report(db,room):
     state="已連線" if connected else "已失效" if row["expires"]<=now else "離線" if row["paired"] else "等待配對"
     if not connected and row["status"]=="已停止":state="已停止"
     work="回覆逾時" if row["event"] and row["deadline"]<=now else row["status"]
-    return dict(agy=True,provider=provider_for(db,room),groups=bool(row["groups_enabled"]),online=connected,
+    progress=db.execute("SELECT phase,issue,replied FROM cli_progress WHERE room=?",(room,)).fetchone()
+    phase,issue,replied=progress or (None,None,None)
+    detail=PHASES.get(phase) if connected and row["event"] and work=="處理中" else ISSUES.get(issue)
+    return dict(detail=detail,replied=replied,agy=True,provider=provider_for(db,room),groups=bool(row["groups_enabled"]),online=connected,
                 connection=state,work=work if connected else state,last_seen=row["seen"] or None,at=row["changed"],policy="聊天與附件閱讀")
 
 
@@ -122,7 +137,9 @@ def exchange(store,secret,body,member_presence=None):
         op=body.get("op")
         if not row or (op=="pair")==bool(row["paired"]):raise PermissionError()
         key=row["room"]
+        db.execute("INSERT OR IGNORE INTO cli_progress(room) VALUES(?)",(key,))
         if op=="pair":
+            db.execute("UPDATE cli_progress SET issue=NULL,phase=NULL WHERE room=?",(key,))
             token=secrets.token_urlsafe(32)
             floor=db.execute("SELECT coalesce(max(seq),0) FROM messages").fetchone()[0]
             db.execute("""UPDATE agy SET digest=?,paired=1,floor=?,cursor=?,seen=?,expires=?,
@@ -136,7 +153,12 @@ def exchange(store,secret,body,member_presence=None):
             db.execute("UPDATE agy SET digest=NULL,seen=0,expires=0 WHERE room=?",(key,))
             return {"ok":True}
         db.execute("UPDATE agy SET seen=? WHERE room=?",(now,key))
-        if op=="beat":return {"ok":True}
+        if op=="beat":
+            phase=body.get("phase")
+            if (row["event"] and row["event"]==body.get("id") and row["deadline"]>now
+                    and isinstance(phase,str) and phase in PHASES and provider_for(db,key)=="codex"):
+                db.execute("UPDATE cli_progress SET phase=? WHERE room=?",(phase,key))
+            return {"ok":True}
         from . import group_turns as turns
         if op in ("reply","fail"):
             mid=row["event"]
@@ -146,6 +168,8 @@ def exchange(store,secret,body,member_presence=None):
                 if group:db.execute("DELETE FROM group_turns WHERE event=? AND member=?",(mid,key))
                 reason=body.get("reason")
                 label={"quota":"額度不足","rate":"暫時限流","cancelled":"已取消本次回覆","timeout":"回覆逾時"}.get(reason if isinstance(reason,str) else "", "CLI 執行失敗")
+                issue=reason if isinstance(reason,str) and reason in ISSUES else "failed" if label=="CLI 執行失敗" else None
+                db.execute("UPDATE cli_progress SET phase=NULL,issue=? WHERE room=?",(issue,key))
                 finish(db,key,label,now)
                 return {"ok":True}
             text=media.text_only(body.get("text"),5000)
@@ -157,6 +181,8 @@ def exchange(store,secret,body,member_presence=None):
             else:
                 ok=bool(db.execute("SELECT 1 FROM messages WHERE room=? AND seq=?",(key,row["seq"])).fetchone())
                 if ok:db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?)",("reply:"+key+":"+mid,key,text))
+            if ok and not (group and text.strip()=="[[PASS]]") and not body.get("notice"):
+                db.execute("UPDATE cli_progress SET replied=? WHERE room=?",(now,key))
             finish(db,key,"已回覆" if ok else "回合已結束",now)
             return {"ok":ok}
 
@@ -191,6 +217,7 @@ def exchange(store,secret,body,member_presence=None):
             text,attachment=media.split(turns.context(db,target,active[3],seq,card["name"],mid,member_presence))
             db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(now+300,mid))
         else:return {}
+        db.execute("UPDATE cli_progress SET phase=NULL,issue=NULL WHERE room=?",(key,))
         db.execute("""UPDATE agy SET event=?,target=?,seq=?,deadline=?,status='處理中',changed=? WHERE room=?""",
                    (mid,target,seq,now+300,now,key))
         job=dict(id=mid,kind="direct" if target==key else "group",card=card,text=text)

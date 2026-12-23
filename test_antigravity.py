@@ -489,3 +489,58 @@ class TestAgy(unittest.TestCase):
             self.assertFalse(self.post(token,"reply",id=job["id"],text="late")["ok"])
             self.assertFalse(self.post(token))
             self.assertEqual(self.d.snapshot()["presence"][self.key],"online")
+
+    def test_codex_phases_issues_and_last_success(self):
+        with self.db:
+            code=agy.manage(self.db,self.key,"agy_bind",owner="desktop",provider="codex")["code"]
+        token=self.post(code,"pair")["token"]
+        def live():return self.d.snapshot()["live"][self.key]
+        self.message("hello")
+        mid=self.post(token)["id"]
+        self.post(token,"beat",id=mid,phase="accepted")
+        self.assertIn("已接收",live()["detail"])
+        self.post(token,"beat",id="wrong",phase="generating")
+        self.post(token,"beat",id=mid,phase="raw prompt")
+        self.assertIn("已接收",live()["detail"])
+        self.post(token,"beat",id=mid,phase="generating")
+        self.assertEqual(live()["detail"],"正在生成回覆")
+        self.post(token,"reply",id=mid,text="hello")
+        when=live()["replied"]
+        self.assertIsNotNone(when)
+        self.post(token,"beat",id=mid,phase="thread")
+        self.assertIsNone(live()["detail"])
+        self.message("bad attachment")
+        self.post(token,"reply",id=self.post(token)["id"],text="notice",notice=True)
+        for why,detail in (("connection","Codex 連線異常"),("timeout","模型無回應"),("workspace","401")):
+            self.message("new")
+            job=self.post(token)
+            self.assertIsNone(live()["detail"])
+            self.post(token,"fail",id=job["id"],reason=why)
+            self.assertIn(detail,live()["detail"])
+            self.assertEqual(when,live()["replied"])
+        self.post(token,"stop")
+        self.assertIn("401",live()["detail"])
+        self.assertEqual("已停止",live()["connection"])
+
+    def test_ingress_status_is_scoped_and_private(self):
+        from server import ingress
+        from types import SimpleNamespace
+        with self.db:
+            code=agy.manage(self.db,self.key,"agy_bind",owner="desktop",provider="codex")["code"]
+        token=self.post(code,"pair")["token"]
+        self.message("private-content")
+        self.post(token,"beat",id=self.post(token)["id"],phase="generating")
+        panel=ingress.panel(None,SimpleNamespace(directory=self.d),address=("127.0.0.1",0),devices=True,host="test.invalid")
+        self.addCleanup(panel.server_close)
+        Thread(target=panel.serve_forever,daemon=True).start()
+        self.addCleanup(panel.shutdown)
+        with closing(HTTPConnection(*panel.server_address,timeout=3)) as conn:
+            conn.request("GET","/cli-status")
+            self.assertEqual(conn.getresponse().status,403)
+        with patch.object(ingress,"SUPERVISOR","127.0.0.1"),closing(HTTPConnection(*panel.server_address,timeout=3)) as conn:
+            conn.request("GET","/cli-status")
+            data=json.loads(conn.getresponse().read())
+            self.assertIn("Codex CLI",data[self.key])
+            self.assertIn("正在生成回覆",data[self.key])
+            self.assertNotIn("private-content",str(data))
+            self.assertNotIn(token,str(data))
