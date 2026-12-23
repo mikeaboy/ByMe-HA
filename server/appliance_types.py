@@ -66,9 +66,18 @@ def group_devices(entities):
     groups = defaultdict(list)
     for items in devices.values():
         main = main_entity(items)
-        for e in items:
-            root = main or e
-            groups[category(root)].append((root, e))
+        if not main and len(items) > 1 and items[0].device_name:
+            regular = [e for e in items if not e.entity_category]
+            primary = [e for e in regular if domain(e) in PRIMARY]
+            base = primary or [e for e in regular if domain(e) in SECONDARY] or regular or items
+            labels = {category(e) for e in base}
+            label = labels.pop() if len(labels) == 1 else "多功能裝置"
+            root = min(base, key=lambda e: e.eid)
+            groups[label].extend((root, e) for e in items)
+        else:
+            for e in items:
+                root = main or e
+                groups[category(root)].append((root, e))
     for entries in groups.values():
         entries.sort(key=lambda pair: (pair[0].name, pair[0].eid, pair[0] != pair[1], pair[1].name))
     return dict(sorted(groups.items()))

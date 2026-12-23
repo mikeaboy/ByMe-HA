@@ -96,3 +96,8 @@ dialog::backdrop {background:color-mix(in srgb,var(--text) 35%,transparent)}
 #control select {width:100%}
 #control button[type=submit] {background:var(--accent);color:var(--paper)}
 #control button:disabled {opacity:.5;cursor:default}
+.unit {border-top:1px solid var(--line)}
+.unit>summary span {color:var(--muted);font-size:var(--caption);font-weight:400;margin-left:var(--sm)}
+.unit .appliance {padding-left:var(--sm)}
+.kind>.appliance {gap:var(--sm)}
+.kind>.appliance>div {flex:1 1 96px}

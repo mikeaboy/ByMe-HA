@@ -1,6 +1,6 @@
 """Owner-only resident permission checklist."""
 from collections import defaultdict
-from .appliance_types import group_devices, category
+from .appliance_types import group_devices
 from html import escape
 from .appliance_actions import actions
 from .control_test import dialog
@@ -31,28 +31,42 @@ def checklist(groups, modes, fresh):
     rows = ['<input type="search" aria-label="搜尋家電" placeholder="搜尋分區、類型、名稱或實體 ID">',
             '<p class="empty" hidden>找不到符合的家電</p>']
     for area, types in groups:
-        rows.append(heading(area, sum(map(len, types.values())), "area", "全區"))
+        rows.append(heading(area, sum(len({(bool(e.device_id), e.device_id or e.eid) for _, e in entries}) for entries in types.values()), "area", "全區"))
         rows.append(device_rows(types, modes, fresh))
         rows.append('</details>')
     return "".join(rows)
 
 
+def entity_row(e, modes, fresh, compact=False):
+    mode = modes.get(e.key, "")
+    label = e.name
+    if compact and e.device_name and e.name == e.eid:
+        label = e.device_name
+    status = " · 狀態未知" if not e.state else ""
+    if not actions(e):
+        status += " · 人工處理"
+    identifier = f'<small>{escape(e.eid)}</small>' if not compact and label != e.eid else ""
+    keywords = escape(" ".join([e.name, e.device_name, e.eid, *e.aliases]))
+    return (f'<div class="appliance" data-search="{keywords}"><div>{escape(label)}{status}{identifier}</div>'
+            + choice(e, "r", "讀取", mode, fresh) + choice(e, "w", "申請控制", mode, fresh) + '</div>')
+
+
 def device_rows(types, modes, fresh):
     rows = []
     for title, entities in types.items():
-        rows.append(heading(title, len(entities), "kind", "全類"))
+        devices = defaultdict(list)
         for root, e in entities:
-            mode = modes.get(e.key, "")
-            editable = fresh
-            status = "" if e.state else " · 狀態未知"
-            if not actions(e):
-                status += " · 人工處理"
-            identifier = f'<small>{escape(e.eid)}</small>' if e.name != e.eid else ""
-            parent = f'<small>{escape(root.name)} › {escape(category(e))}</small>' if root != e else ""
-            rows.append(f'<div class="appliance"><div>{parent}{escape(e.name)}{status}{identifier}</div>')
-            rows.append(choice(e, "r", "讀取", mode, editable))
-            rows.append(choice(e, "w", "申請控制", mode, editable))
-            rows.append('</div>')
+            devices[(bool(e.device_id), e.device_id or e.eid)].append((root, e))
+        rows.append(heading(title, len(devices), "kind", "全類"))
+        for entries in devices.values():
+            root, first = entries[0]
+            if len(entries) == 1:
+                rows.append(entity_row(first, modes, fresh, compact=True))
+                continue
+            label = root.device_name or root.name
+            rows.append(f'<details class="unit"><summary>{escape(label)} <span></span></summary>')
+            rows.extend(entity_row(e, modes, fresh) for _, e in entries)
+            rows.append('</details>')
         rows.append('</details>')
     return "".join(rows)
 

@@ -1,6 +1,6 @@
 """Opt-in HA catalog. Only the Ingress approval path may issue a service call."""
 from contextlib import contextmanager, closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from .appliance_actions import actions, describe, manual
 from hashlib import sha256
 import asyncio
@@ -60,16 +60,26 @@ class Entity:
     entity_category: str | None = None
     area_id: str = ""
     area_name: str = ""
+    device_name: str = ""
+    aliases: tuple[str, ...] = ()
 
     @property
     def available(self):
         return self.kind in ("light", "sensor") and self.state != ""
 
 
+def entity_aliases(row):
+    raw = row.get("aliases")
+    if not isinstance(raw, list):
+        return ()
+    return tuple(dict.fromkeys(a.strip()[:100] for a in raw
+                               if isinstance(a, str) and a.strip()))[:20]
+
+
 def catalog(registry, states, source, areas=(), devices=()):
     names = {a["area_id"]: a["name"] for a in areas if isinstance(a, dict)
              and isinstance(a.get("area_id"), str) and isinstance(a.get("name"), str)}
-    locations = {d["id"]: d.get("area_id") for d in devices if isinstance(d, dict)
+    device_rows = {d["id"]: d for d in devices if isinstance(d, dict)
                  and isinstance(d.get("id"), str)}
     index = {row["entity_id"]: row for row in registry}
     result = {}
@@ -79,7 +89,11 @@ def catalog(registry, states, source, areas=(), devices=()):
         attrs = item.get("attributes", {})
         domain = eid.partition(".")[0]
         device_class = attrs.get("device_class") or row.get("device_class") or row.get("original_device_class")
-        name = str(attrs.get("friendly_name") or eid)[:100]
+        device = device_rows.get(row.get("device_id"), {})
+        device_name = str(device.get("name_by_user") or device.get("name") or "")[:100]
+        name = str(attrs.get("friendly_name") or row.get("name") or row.get("original_name")
+                   or device_name or eid)[:100]
+        aliases = entity_aliases(row)
         kind, state = "blocked", ""
         if domain in ("camera", "lock", "alarm_control_panel", "cover", "person", "device_tracker",
                       "media_player", "binary_sensor", "switch", "script", "scene", "automation", "valve"):
@@ -109,11 +123,12 @@ def catalog(registry, states, source, areas=(), devices=()):
                 state = raw
         key = digest(source, eid, kind, device_class, *[row.get(k) for k in
                      ("id", "device_id", "config_entry_id", "platform", "unique_id")])
-        area = row.get("area_id") or locations.get(row.get("device_id")) or ""
+        area = row.get("area_id") or device.get("area_id") or ""
         if not isinstance(area, str):
             area = ""
         result[key] = Entity(key, eid, name, kind, state, device_class,
-                             row.get("device_id"), row.get("entity_category"), area, names.get(area, area))
+                             row.get("device_id"), row.get("entity_category"), area, names.get(area, area),
+                             device_name, aliases)
     return result
 
 
@@ -153,7 +168,7 @@ def diagnosis(step, exc):
 
 
 @contextmanager
-def session(token, url, progress=lambda n: None, *, include_areas=False):
+def session(token, url, progress=lambda n: None, *, include_areas=False, alias_keys=()):
     progress(1)
     if not url.startswith("wss://"):
         raise PermissionError()
@@ -216,6 +231,23 @@ def session(token, url, progress=lambda n: None, *, include_areas=False):
             areas = optional_registry("config/area_registry/list")
             devices = optional_registry("config/device_registry/list")
         items = catalog(registry, states, digest(token, user["id"]), areas, devices)
+
+        # HA's compact registry omits aliases. Fetch only granted entities.
+        allowed = {items[k].eid: k for k in alias_keys if k in items}
+        ids = list(allowed)
+        for start in range(0, len(ids), 100):
+            batch = ids[start:start+100]
+            try:
+                details = call("config/entity_registry/get_entries", entity_ids=batch)
+            except (PermissionError, KeyError, TimeoutError):
+                break
+            if not isinstance(details, dict):
+                break
+            for eid in batch:
+                detail = details.get(eid)
+                if isinstance(detail, dict) and detail.get("entity_id", eid) == eid:
+                    key = allowed[eid]
+                    items[key] = replace(items[key], aliases=entity_aliases(detail))
 
         def control(entity, action):
             if action not in actions(entity) or items.get(entity.key) != entity or not entity.state:
@@ -317,7 +349,10 @@ class Home:
 
             try:
                 if self.connector is session:
-                    connection = session(self.credentials.token(), self.credentials.url, progress, include_areas=True)
+                    with self.db() as db:
+                        keys = {k for k, in db.execute("SELECT DISTINCT k FROM ha_grants")}
+                    connection = session(self.credentials.token(), self.credentials.url, progress,
+                                         include_areas=True, alias_keys=keys)
                 else:
                     connection = self.open()
                 with connection as (items, _):
@@ -410,7 +445,10 @@ class Home:
                     visible[e.eid] = (e, mode)
             if name == "ha_list_entities" and args == {} and binding:
                 self.record(db, room, "-", "清單")
-                return [{"entity_id": eid, "read": "r" in mode, "request": "w" in mode,
+                return [{"entity_id": eid, "friendly_name": e.name, "area_name": e.area_name,
+                         "device_name": e.device_name, "aliases": list(e.aliases),
+                         "domain": eid.partition(".")[0],
+                         "read": "r" in mode, "request": "w" in mode,
                          "actions": list(actions(e)) if "w" in mode and e.state else []}
                         for eid, (e, mode) in visible.items()]
             e, mode = visible[args["entity_id"]]

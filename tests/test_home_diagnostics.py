@@ -86,6 +86,22 @@ class Diagnostics(unittest.TestCase):
         self.assertIn("未分區",self.run_sync())
         self.assertTrue(self.h.fresh())
 
+    def test_alias_query_is_grant_scoped(self):
+        self.rows[3]["result"] = [dict(entity_id="light.a"), dict(entity_id="light.b")]
+        self.rows[4]["result"] = [dict(entity_id=k, state="on") for k in ("light.a","light.b")]
+        self.rows.extend([dict(type="result",id=i,success=True,result=[]) for i in (4,5)])
+        self.run_sync()
+        key = next(iter(self.h.items))
+        form = self.f.form("grants",w=key,revision=self.h.revision)
+        self.h.admin(form)
+        self.rows.append(dict(type="result",id=6,success=True,result={"light.a":{"aliases":[None,"房間燈"]}}))
+        self.run_sync()
+        self.assertEqual(json.loads(self.ws.send.call_args.args[0])["entity_ids"],["light.a"])
+        self.assertEqual(self.h.items[key].aliases,("房間燈",))
+        self.rows[-1] = dict(type="result",id=6,success=False,error=dict(code="unknown_command"))
+        self.run_sync()
+        self.assertTrue(self.h.fresh())
+
     def test_manual(self):
         self.ws.recv.side_effect = list(map(json.dumps,self.rows))
         fields = dict(action=["ha-refresh"],revision=[self.h.revision])

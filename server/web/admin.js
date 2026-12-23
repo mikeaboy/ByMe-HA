@@ -36,11 +36,18 @@ for (const form of document.querySelectorAll('.grants')) {
   const search = form.querySelector('input[type=search]');
   const groups = [...form.querySelectorAll('.group')];
   const resident = form.closest('.resident');
+  const units = [...form.querySelectorAll('.unit')];
+  const sections = [...groups, ...units];
   function members(box) {
     const selector = '.appliance:not([hidden]) input[name=' + box.dataset.all + ']';
     return [...box.closest('.group').querySelectorAll(selector)].filter(input => !input.disabled);
   }
   function syncAll() {
+    for (const unit of units) {
+      const rows = unit.querySelectorAll('.appliance:not([hidden])');
+      const selected = [...rows].filter(row => row.querySelector('input:checked')).length;
+      unit.querySelector('summary span').textContent = '已選 ' + selected + ' / ' + rows.length;
+    }
     for (const box of form.querySelectorAll('[data-all]')) {
       const inputs = members(box);
       const count = inputs.filter(input => input.checked).length;
@@ -81,18 +88,24 @@ for (const form of document.querySelectorAll('.grants')) {
   let before;
   function filter() {
     const query = search.value.trim().toLowerCase();
-    if (query && !before) before = groups.map(group => group.open);
+    if (query && !before) before = sections.map(group => group.open);
     let matches = 0;
     const named = group => group.querySelector('summary').firstChild.textContent.toLowerCase().includes(query);
     for (const kind of form.querySelectorAll('.kind')) {
       const showAll = named(kind) || named(kind.closest('.area'));
       for (const row of kind.querySelectorAll('.appliance')) {
-        row.hidden = !showAll && !row.firstElementChild.textContent.toLowerCase().includes(query);
+        const unit = row.closest('.unit');
+        row.hidden = !showAll && !(unit && named(unit)) && !row.dataset.search.toLowerCase().includes(query);
         if (!row.hidden) matches++;
       }
     }
+    units.forEach((unit, i) => {
+      unit.hidden = !unit.querySelector('.appliance:not([hidden])');
+      if (before) unit.open = query ? !unit.hidden && !named(unit) &&
+        !named(unit.closest('.kind')) && !named(unit.closest('.area')) : before[groups.length+i];
+    });
     groups.forEach((group, i) => {
-      const count = group.querySelectorAll('.appliance:not([hidden])').length;
+      const count = group.querySelectorAll('.unit:not([hidden]), .kind > .appliance:not([hidden])').length;
       group.hidden = !count;
       group.querySelector('summary span').textContent = '（'+count+'）';
       if (before) group.open = query ? count > 0 : before[i];
@@ -106,7 +119,7 @@ for (const form of document.querySelectorAll('.grants')) {
   const key = location.pathname + ':grants:' + form.elements.room.value;
   form.addEventListener('submit', () => {
     try {
-      sessionStorage.setItem(key, JSON.stringify([search.value,groups.map(g => g.open)]));
+      sessionStorage.setItem(key, JSON.stringify([search.value,sections.map(g => g.open)]));
     } catch {}
   });
   try {
@@ -115,7 +128,7 @@ for (const form of document.querySelectorAll('.grants')) {
     if (saved && current.id === 'home') {
       const [query, opened] = JSON.parse(saved);
       resident.open = true;
-      groups.forEach((group,i) => group.open = opened[i]);
+      sections.forEach((group,i) => group.open = !!opened[i]);
       search.value = query;
       filter();
     }
