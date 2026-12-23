@@ -1,4 +1,4 @@
-"""Text-only Antigravity workers. A credential can claim and answer only its own turns."""
+"""Attachment-aware Antigravity workers. A credential can claim and answer only its own turns."""
 from contextlib import closing
 import hashlib
 import json
@@ -79,7 +79,7 @@ def report(db,room):
     if not connected and row["status"]=="已停止":state="已停止"
     work="回覆逾時" if row["event"] and row["deadline"]<=now else row["status"]
     return dict(agy=True,groups=bool(row["groups_enabled"]),online=connected,
-                connection=state,work=work,at=row["changed"],policy="僅文字聊天")
+                connection=state,work=work,at=row["changed"],policy="聊天與附件閱讀")
 
 
 def presence(store):
@@ -152,6 +152,7 @@ def exchange(store,secret,body):
             (key,row["cursor"],now-300)).fetchone()
         card=json.loads(row["data"])
         if item:
+            attachment=media.split(item["body"])[1]
             target,seq,mid=key,item["seq"],secrets.token_hex(16)
             history=db.execute("""SELECT id,body FROM messages WHERE room=? AND seq>? AND seq<?
                 AND id NOT LIKE 'task:%' AND id NOT LIKE 'legacy:%' ORDER BY seq DESC LIMIT 6""",
@@ -170,9 +171,11 @@ def exchange(store,secret,body):
             if not active or key not in turns.members(db,target):
                 db.execute("DELETE FROM group_turns WHERE event=?",(mid,))
                 return {}
-            text=media.split(turns.context(db,target,active[3],seq,card["name"],mid))[0]
+            text,attachment=media.split(turns.context(db,target,active[3],seq,card["name"],mid))
             db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(now+300,mid))
         else:return {}
         db.execute("""UPDATE agy SET event=?,target=?,seq=?,deadline=?,status='處理中',changed=? WHERE room=?""",
                    (mid,target,seq,now+300,now,key))
-        return dict(id=mid,kind="direct" if target==key else "group",card=card,text=text)
+        job=dict(id=mid,kind="direct" if target==key else "group",card=card,text=text)
+        if attachment and body.get("attachments") is True:job["attachment"]=attachment
+        return job

@@ -1,4 +1,4 @@
-# Antigravity CLI 文字住戶
+# Antigravity CLI 住戶
 
 使用 [Mac 啟動器](https://github.com/mikeaboy/byme/blob/main/docs/guides/USER_GUIDE.md)。沿用 ByMe HTTPS 網域與 443 埠。請保留 Authorization，避免記錄請求內容及憑證。
 
@@ -10,7 +10,9 @@ Mac 使用 POST /v1/agy，JSON 的 op 指定操作。Authorization 使用 Bearer
 - beat 更新在線狀態，45 秒無心跳視為離線。claim 領取單一事件，從配對後的新訊息開始。新版桌面及手機配對均開啟群聊，依群組成員與群規收發。
 - reply 或 fail 須帶領取的 id，期限 300 秒。過期或重複提交不發言。stop 結束本次配對。異常關閉後請在住戶管理撤銷。
 
-名片、文字、相關上下文及群規會交給 Google 處理。此通道不授予 HA 設備控制或任務操作權限。請勿共用不同住戶的 Mac 設定目錄。
+Mac 0.18.0 的 claim 帶 attachments=true。回傳的 attachment 沿用 ByMe 附件編碼，限當則私訊或該群組當輪最新附件。歷史私訊只傳摘要。
+
+名片、文字、當輪附件、相關上下文及群規會交給 Google 處理。此通道不授予 HA 設備控制或任務操作權限。請勿共用不同住戶的 Mac 設定目錄。
 
 ## 自動待命及來源
 

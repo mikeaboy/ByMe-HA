@@ -229,3 +229,25 @@ class TestAgy(unittest.TestCase):
     def test_mcp_source(self):
         self.d.change(dict(op="setup_subscription",room=self.key))
         self.assertEqual(self.d.snapshot()["sources"][self.key],"MCP")
+
+    def test_attachment_scope(self):
+        from server import chat_content as media
+        a,b=self.pair(),self.pair(self.other)
+        data=media.file_data("sample.txt",b"restricted")
+        self.message(media.pack("check",data))
+        self.assertEqual(self.post(b,attachments=True),{})
+        job=self.post(a,attachments=True)
+        self.assertEqual(job["attachment"],data)
+        self.post(a,"reply",id=job["id"],text="ok")
+        self.message("next")
+        self.assertNotIn(data,json.dumps(self.post(a,attachments=True)))
+        self.message(media.pack("legacy",data),self.other)
+        self.assertNotIn("attachment",self.post(b))
+
+    def test_group_attachment(self):
+        from server import chat_content as media
+        a=self.pair(groups=True)
+        data=media.file_data("sample.txt",b"shared")
+        self.message(media.pack("check",data),"group:room")
+        for job in group_turns.ready_jobs(self.db):group_turns.advance(self.links,job)
+        self.assertEqual(self.post(a,attachments=True)["attachment"],data)

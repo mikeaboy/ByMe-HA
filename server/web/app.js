@@ -448,7 +448,7 @@ function noteCapability(d){
   button('返回',()=>center(),'soft'));
 }
 function agySetup(k){
- box('配對 Antigravity CLI',el('p','hint','只用於新住戶。配對後文字與名片將由你的電腦交給 Google 處理，會消耗帳號用量。請勿傳入機密。'),
+ box('配對 Antigravity CLI',el('p','hint','只用於新住戶。配對後訊息、附件與名片將由你的電腦交給 Google 處理，會消耗帳號用量。請勿傳入機密。'),
   el('p','hint','自動加入共用客廳和已授權群聊，會傳送群組文字及群規，接話到群組上限。重新配對會立即停用舊連線。'),
   button('產生三分鐘配對碼',async()=>{
    if(room!==k)return;
@@ -470,7 +470,7 @@ async function center(op='resident_check',event,extra={}){
  const line=(title,value)=>div('check-line',el('span','',title),el('strong','',value));
  if(d.agy)return box(name(k)+' · Antigravity CLI',
   line('連線',d.connection),line('工作',d.work),line('群聊',d.groups?'已開啟':'未開啟'),
-  el('p','hint','傳送文字私訊即可測試。電腦和 CLI 需保持運作。'),
+  el('p','hint','可傳送文字、圖片或文件測試。電腦和 CLI 需保持運作。'),
   button('重新整理',()=>center(),'primary'),button('重新配對',()=>agySetup(k),'soft'),
   button('撤銷 CLI',()=>confirmAction('撤銷 CLI？','現有配對和處理中的回覆將失效。',async()=>{
     await change({op:'agy_revoke',room:k});closeSheet();
