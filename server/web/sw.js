@@ -1,5 +1,5 @@
 self.addEventListener('push',event=>event.waitUntil(
- self.registration.showNotification('ByMe',{body:'有新訊息，點一下開啟聊天。',icon:'./icon.svg',tag:'byme-new'})
+ self.registration.showNotification('ByMe',{body:'有新訊息，點一下開啟聊天。',icon:'./icon-192.png',tag:'byme-new'})
 ));
 self.addEventListener('notificationclick',event=>{
  event.notification.close();
@@ -10,3 +10,4 @@ self.addEventListener('notificationclick',event=>{
   await self.clients.openWindow(self.registration.scope);
  })());
 });
+

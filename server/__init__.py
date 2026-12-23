@@ -82,13 +82,16 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
             assets = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
                       "/style.css": ("style.css","text/css"), "/sw.js": ("sw.js","text/javascript"),
                       "/icon.svg": ("icon.svg", "image/svg+xml"),
+                      "/icon-180.png": ("icon-180.png", "image/png"),
+                      "/icon-192.png": ("icon-192.png", "image/png"),
+                      "/icon-512.png": ("icon-512.png", "image/png"),
                       "/manifest.webmanifest": ("manifest.webmanifest","application/manifest+json")}
             asset = self.path.removeprefix("/mobile") if self.path.startswith("/mobile/") else self.path
             if self.command == "GET" and asset in assets:
                 name, mime = assets[asset]
                 data = (Path(__file__).parent / "web" / name).read_bytes()
                 self.send_response(200)
-                self.send_header("Content-Type", mime + "; charset=utf-8")
+                self.send_header("Content-Type", mime if mime == "image/png" else mime + "; charset=utf-8")
                 connect_src="connect-src 'self' wss://"+tunnel_host+"; " if tunnel_host else ""
                 self.send_header("Content-Security-Policy", "default-src 'self'; "+connect_src+"img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
                 self.send_header("Cache-Control","no-store")
@@ -259,3 +262,4 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
     listener.server_close=finish
     listener.directory = directory
     return listener
+

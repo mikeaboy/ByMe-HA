@@ -1,5 +1,11 @@
 # ByMe-HA · ByMe Server
 
+<img src="server/icon.png" width="128" alt="ByMe">
+
+**Made by me, to stand by me.**
+
+[品牌識別](https://github.com/mikeaboy/byme/blob/main/docs/product/BRAND.md)
+
 Home Assistant 上的 ByMe 服務負責裝置同步、住戶通道與訊息派送，並提供手機網頁。商店發布單位為 `server/`。Supervisor 負責建置與更新。updater 與 codex_worker 是獨立開發範例。
 
 [安裝與啟動](server/DOCS.md) · [技術文件](docs/README.md) · [版本紀錄](server/CHANGELOG.md) · [產品文件](https://github.com/mikeaboy/byme/blob/main/docs/README.md)
@@ -11,3 +17,4 @@ Home Assistant 上的 ByMe 服務負責裝置同步、住戶通道與訊息派�
 ```sh
 docker build --platform linux/arm64 -t byme-server:stage2 server
 ```
+

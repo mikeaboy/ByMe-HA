@@ -32,7 +32,7 @@ function button(label,fn,cls='',symbol){
   finally{n.disabled=false}
  };return n;
 }
-const img=()=>{const a=el('img');a.src='./icon.svg';a.alt='';return a};
+const img=()=>{const a=el('img');a.src='./icon-192.png';a.alt='';return a};
 function field(label,max=24){
  const a=el('input');a.type='text';a.placeholder=label;a.maxLength=max;a.setAttribute('aria-label',label);return a;
 }
@@ -218,7 +218,7 @@ function pairPage(message=''){
    forgetLegacy();start();
   }catch(e){error.textContent=e.message;submit.disabled=false}
  };
- main.replaceChildren(div('hero',img(),el('h1','','歡迎回到 ByMe'),el('p','','在 HA 開啟 ByMe Server，按「產生一次性配對碼」，讓手機和電腦共用聊天室。'),form,el('small','','此瀏覽器會保留登入，請只在私人裝置配對。請勿輸入 HA 密碼或 Tunnel Token。')));
+ main.replaceChildren(div('hero',img(),el('h1','','歡迎回到 ByMe'),el('small','','Made by me, to stand by me.'),el('p','','在 HA 開啟 ByMe Server，按「產生一次性配對碼」，讓手機和電腦共用聊天室。'),form,el('small','','此瀏覽器會保留登入，請只在私人裝置配對。請勿輸入 HA 密碼或 Tunnel Token。')));
  if(pairing&&!message&&!generation){code.value=pairing;pairing='';form.requestSubmit()}
 }
 function activityLine(k,short=false){
@@ -790,3 +790,4 @@ restore();
 setInterval(()=>{if(!document.hidden&&(!streamReady||Date.now()-lastPull>15000))sync()},4000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){startStream();sync()}else stopStream()});
 navigator.serviceWorker?.addEventListener('message',()=>sync(true));
+

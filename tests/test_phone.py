@@ -47,6 +47,27 @@ class Phone(test_remote.TunnelTest):
         self.mobile=original
         self.assertEqual(self.request("directory")["pending"],[])
 
+    def test_brand_icon_assets(self):
+        from io import BytesIO
+        from PIL import Image
+        headers={"Host":self.host,"X-Forwarded-Proto":"https"}
+        manifest=json.loads(self.call(self.api,"/mobile/manifest.webmanifest",headers=headers))
+        self.assertEqual(manifest["description"],"Made by me, to stand by me.")
+        self.assertEqual({item["sizes"] for item in manifest["icons"]},{"192x192","512x512"})
+        from http.client import HTTPConnection
+        for size in (180,192,512):
+            conn=HTTPConnection("127.0.0.1",self.api,timeout=3)
+            try:
+                conn.request("GET",f"/mobile/icon-{size}.png",headers=headers)
+                response=conn.getresponse()
+                self.assertEqual(response.status,200)
+                self.assertEqual(response.getheader("Content-Type"),"image/png")
+                with Image.open(BytesIO(response.read())) as image:
+                    self.assertEqual(image.size,(size,size))
+                    self.assertEqual(image.format,"PNG")
+            finally:
+                conn.close()
+
     def test_invite_cancel_admit_group_restart_unlink(self):
         self.pair_phone()
         ticket=self.op("invite")["ticket"]
@@ -178,3 +199,4 @@ class BrowserPairing(test_remote.TunnelTest):
         self.devices.revoke(device["device"])
         self.browser("directory",cookie=cookie,expected=401)
         self.browser("session",auth=device["token"],expected=401)
+

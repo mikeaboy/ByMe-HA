@@ -25,7 +25,8 @@ def page(nonce, chat, auth, count, residents, devices, parts, cleanup, note, imp
     pending = parts.get("pending") or '<p class="muted">目前沒有人工請求</p>'
     warning = '<p>隔離預覽中，外部派送及 Tunnel 尚未啟用。</p>' if imported else ''
     overview = f"""
-    <header><h1>服務總覽</h1><a href="./">重新整理</a></header>{warning}
+    <header><h1>服務總覽</h1><a href="./">重新整理</a></header>
+    <p class="muted">Made by me, to stand by me.</p>{warning}
     <article><h2>服務狀態</h2>
     <p class="line">訊息服務 <span>{chat}</span></p>
     <p class="line">MCP 端點 · {count} 戶 <span>{auth}</span></p>
@@ -39,7 +40,7 @@ def page(nonce, chat, auth, count, residents, devices, parts, cleanup, note, imp
         "devices": '<h1>手機與 Mac</h1><article>'+devices+'</article>',
         "home": '<h1>智慧家庭</h1>'+parts.get("equipment", '<article><a href="#settings">前往設定查看連線 ›</a></article>'),
         "settings": f"""<h1>設定</h1><article>{settings}</article>
-            <article>{backup}{cleanup}</article><small>HA 商店安裝 · 0.8.0-dev.60</small>"""
+            <article>{backup}{cleanup}</article><small>HA 商店安裝 · 0.8.0-dev.61</small>"""
     }
     panels = "".join(f'<section id="{key}" tabindex="-1">{content}</section>'
                      for key, content in screens.items())
@@ -49,3 +50,4 @@ def page(nonce, chat, auth, count, residents, devices, parts, cleanup, note, imp
 <body><aside><b>ByMe</b><nav aria-label="主要導覽">{links}</nav></aside>
 <main><div role="status">{notice}</div>{panels}</main>
 <script nonce="{nonce}">{SCRIPT}</script></body></html>""".encode()
+

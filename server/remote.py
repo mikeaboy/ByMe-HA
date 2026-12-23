@@ -20,8 +20,9 @@ def allowed(request, host):
             request.headers.get_all("Origin") not in (None, ["https://"+host])):
         return False
     if request.command == "GET":
-        return request.path in ("/v1/events","/mobile/sw.js","/mobile","/v1/rooms","/v1/directory","/mobile/","/mobile/app.js","/mobile/style.css","/mobile/icon.svg","/mobile/manifest.webmanifest") or bool(re.fullmatch(r"/v1/messages\?after=[0-9]{1,19}",request.path))
+        return request.path in ("/v1/events","/mobile/sw.js","/mobile","/v1/rooms","/v1/directory","/mobile/","/mobile/app.js","/mobile/style.css","/mobile/icon.svg","/mobile/icon-180.png","/mobile/icon-192.png","/mobile/icon-512.png","/mobile/manifest.webmanifest") or bool(re.fullmatch(r"/v1/messages\?after=[0-9]{1,19}",request.path))
     lengths = request.headers.get_all("Content-Length", [])
     return (request.command == "POST" and request.path in ("/v1/push","/v1/pair","/v1/session","/v1/messages","/v1/directory","/v1/logout")
             and len(lengths)==1 and lengths[0].isdecimal() and len(lengths[0])<=6
             and 0<int(lengths[0])<=(640000 if request.path=="/v1/messages" else 65536) and request.headers.get_content_type()=="application/json")
+
