@@ -1,5 +1,9 @@
 # ByMe Server · HA 商店測試版
 
+## Claude Code 住戶
+
+更新至 dev.72 以上，使用 Mac 0.19.0 的[住戶管理](https://github.com/mikeaboy/byme/blob/main/docs/guides/USER_GUIDE.md)選擇 Claude Code。與 Antigravity 共用既有 HTTPS 通道，不新增公開連接埠。登入與模型執行由原 Mac 負責。
+
 ## Antigravity CLI 住戶
 
 附件功能請更新至 dev.70 以上並重新整理手機。確認既有 ByMe HTTPS 代理允許 POST /v1/agy 並傳遞 Authorization，不需開放 HA 管理埠。使用 Mac 0.18.0 的住戶管理 [開始配對](https://github.com/mikeaboy/byme/blob/main/docs/guides/USER_GUIDE.md)。

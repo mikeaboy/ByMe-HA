@@ -469,10 +469,10 @@ async function center(op='resident_check',event,extra={}){
  if(d.notice){await center();toast(d.notice);return}
  const stamp=v=>v?new Date(typeof v==='number'?1000*v:v).toLocaleString('zh-TW',{hour12:false}):'尚無紀錄';
  const line=(title,value)=>div('check-line',el('span','',title),el('strong','',value));
- if(d.agy)return box(name(k)+' · Antigravity CLI',
+ if(d.agy)return box(name(k)+' · '+(d.provider==='claude'?'Claude Code':'Antigravity CLI'),
   line('連線',d.connection),line('工作',d.work),line('群聊',d.groups?'已開啟':'未開啟'),
   el('p','hint','可傳送文字、圖片或文件測試。電腦和 CLI 需保持運作。'),
-  button('重新整理',()=>center(),'primary'),button('重新配對',()=>agySetup(k),'soft'),
+  button('重新整理',()=>center(),'primary'),d.provider==='claude'?el('p','hint','請在原 Mac 的住戶管理登入 Claude 或更改模型。'):button('重新配對',()=>agySetup(k),'soft'),
   button('撤銷 CLI',()=>confirmAction('撤銷 CLI？','現有配對和處理中的回覆將失效。',async()=>{
     await change({op:'agy_revoke',room:k});closeSheet();
   }),'danger'));
@@ -480,7 +480,7 @@ async function center(op='resident_check',event,extra={}){
   line('連線',d.connection),line('工作',d.work),line('住戶權限',d.policy),el('p','hint',d.hint),
   button(d.online?'管理訂閱':'2 / 3　設定訂閱',subscriptionHelp,'soft'),
   el('strong','','3 / 3　雙向通訊'),el('p','',d.test+(d.tested?' · '+stamp(d.tested):''))];
- if(!d.can_note&&!d.online)nodes.splice(5,0,button('配對 Antigravity CLI',()=>agySetup(k),'soft'));
+ if(!d.can_note&&!d.online)nodes.splice(5,0,el('small','hint','Claude Code 請在 Mac 住戶管理選擇來源並登入。'),button('配對 Antigravity CLI',()=>agySetup(k),'soft'));
  if(d.online)nodes.push(button('傳送測試私訊',()=>confirmAction('傳送測試？','只傳一則測試私訊，可能消耗智慧體用量。',()=>center('resident_test')),'primary'));
  nodes.push(button('重新整理狀態',()=>center(),'soft'));
  if(d.reminder)nodes.push(button('手動提醒一次',()=>confirmAction('提醒住戶？','再次通知 '+stamp(d.sent)+' 的未讀私訊。接收端可能忽略重複事件，也可能再次喚醒。',()=>center('resident_remind',d.reminder)),'soft'));

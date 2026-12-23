@@ -276,3 +276,28 @@ class TestAgy(unittest.TestCase):
         link=SimpleNamespace(path=self.path,archive=self.path)
         self.assertEqual(activity.current(link,now)["label"],"暫時限流")
         self.assertEqual(activity.current(link,now+91)["label"],"待命中")
+
+    def test_claude_provider_is_bound_to_room(self):
+        def manage(provider,op="agy_bind"):
+            with self.db:return agy.manage(self.db,self.key,op,owner="owner",provider=provider)
+        session=self.post(manage("claude")["code"],"pair")
+        self.assertTrue(session["groups"])
+        self.assertEqual(self.d.snapshot()["sources"][self.key],"Claude Code")
+        self.assertEqual(self.d.change(dict(op="resident_check",room=self.key))["provider"],"claude")
+        self.assertRaises(ValueError,manage,"agy","agy_resume")
+        self.assertRaises(ValueError,manage,"unknown")
+        self.assertRaises(ValueError,self.d.change,dict(op="agy_pair",room=self.key))
+        self.message("hello")
+        self.assertIn("hello",self.post(session["token"])["text"])
+        self.post(session["token"],"stop")
+        self.assertIn("code",manage("claude","agy_resume"))
+        self.d.change(dict(op="agy_revoke",room=self.key))
+        self.assertRaises(ValueError,manage,"claude","agy_resume")
+        self.assertIn("code",manage("agy"))
+
+    def test_legacy_desktop_schema(self):
+        with sqlite3.connect(":memory:") as db:
+            db.executescript("CREATE TABLE cards(room TEXT);CREATE TABLE agy_desktops(room TEXT PRIMARY KEY,owner TEXT);INSERT INTO agy_desktops VALUES('old','mac');")
+            agy.install(db)
+            agy.install(db)
+            self.assertEqual(agy.provider_for(db,"old"),"agy")

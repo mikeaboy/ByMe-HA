@@ -89,9 +89,10 @@ class Directory:
                 if not info["groups"]:private_only.append(k)
                 live[k]=dict(label=info["work"] if info["online"] else info["connection"],at=info["at"])
             linked={r[0] for r in db.execute("SELECT room FROM private_links")} if self.links else set()
-            sources={k:("Antigravity CLI" if k in cli else "MCP" if k in linked else "未連結") for k in cards}
+            providers={k:agy.provider_for(db,k) for k in cli}
+            sources={k:(agy.PROVIDERS[providers[k]] if k in cli else "MCP" if k in linked else "未連結") for k in cards}
             notes={k:v for k,v in db.execute("SELECT room,note FROM source_notes") if k in cards}
-            return dict(sources=sources,source_notes=notes,agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+            return dict(cli_providers=providers,sources=sources,source_notes=notes,agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def restrict(self,room,enabled):
         with self.lock,closing(sqlite3.connect(self.path)) as db,db:
@@ -139,7 +140,7 @@ class Directory:
             with self.lock, closing(sqlite3.connect(self.path)) as db:
                 if isinstance(room,str) and (info:=agy.report(db,room)):
                     if op!="resident_check":raise ValueError("請直接傳送文字私訊測試 CLI。")
-                    return dict(info,test="請傳送私訊測試",capabilities={},hint="請在住戶管理配對或撤銷 Antigravity CLI。")
+                    return dict(info,test="請傳送私訊測試",capabilities={},hint="請在住戶管理配對或撤銷 CLI。")
                 return resident_center.inspect(self,db,room,op=="resident_test",body if op=="resident_note" else None)
         with self.lock, closing(sqlite3.connect(self.path)) as db:
             if op=="source_note":
@@ -156,7 +157,7 @@ class Directory:
                 if not self.links:raise ValueError("請啟用 HA 手機連線。")
                 with db:return agy.manage(db,body.get("room"),op,body.get("groups",False))
             if op in ("setup_subscription","task_create","task_approve") and isinstance(body.get("room"),str) and agy.report(db,body["room"]):
-                raise ValueError("此戶只使用 Antigravity CLI 文字聊天。")
+                raise ValueError("此戶只使用桌面 CLI 聊天。")
             if op=="activity":return activity.history(self,body.get("room"))
             if op in ("setup_subscription","disconnect_subscription"):
                 if not self.links:raise ValueError("訂閱入口未啟用，請檢查 HA 版本和 mac_test_host。")

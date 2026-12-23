@@ -1,3 +1,8 @@
+## 0.8.0-dev.72 · Claude Code 住戶
+
+- 桌面綁定與恢復核對 CLI 來源。舊資料自動沿用 Antigravity。手機可辨認及撤銷 Claude Code。需 Mac 0.19.0。
+- SQLite 升級、私訊及客廳模擬通過，真實 Claude Code 待驗。
+
 ## 0.8.0-dev.71 · 用量狀態
 
 - 手機顯示 Antigravity 額度不足或暫時限流，搭配 Mac 0.18.2。MCP 派送 429 顯示暫時限流。Linux 模擬測試通過，真實供應商待驗。

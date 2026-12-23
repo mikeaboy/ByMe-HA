@@ -1,4 +1,4 @@
-"""Attachment-aware Antigravity workers. A credential can claim and answer only its own turns."""
+"""Attachment-aware desktop CLI workers. A credential can claim and answer only its own turns."""
 from contextlib import closing
 import hashlib
 import json
@@ -18,6 +18,8 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS agy(
 def install(db):
     db.execute(SCHEMA)
     db.execute("CREATE TABLE IF NOT EXISTS agy_desktops(room TEXT PRIMARY KEY, owner TEXT NOT NULL)")
+    if "provider" not in {row[1] for row in db.execute("PRAGMA table_info(agy_desktops)")}:
+        db.execute("ALTER TABLE agy_desktops ADD COLUMN provider TEXT NOT NULL DEFAULT 'agy'")
     db.execute("""CREATE TRIGGER IF NOT EXISTS forget_desktop AFTER DELETE ON agy
                   BEGIN DELETE FROM agy_desktops WHERE room=old.room; END""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS forget_agy AFTER DELETE ON cards
@@ -35,7 +37,15 @@ def startup(store,owner):
                WHERE d.owner=? OR (d.owner IS NULL AND a.status='已停止' AND a.paired=1)""",(owner,))}
 
 
-def manage(db, room, op, groups=False, owner=None):
+PROVIDERS={"agy":"Antigravity CLI","claude":"Claude Code"}
+
+
+def provider_for(db,room):
+    row=db.execute("SELECT provider FROM agy_desktops WHERE room=?",(room,)).fetchone()
+    return row[0] if row else "agy"
+
+
+def manage(db, room, op, groups=False, owner=None, provider="agy"):
     if not isinstance(room,str) or type(groups) is not bool:
         raise ValueError()
     db.execute("BEGIN IMMEDIATE")
@@ -43,6 +53,9 @@ def manage(db, room, op, groups=False, owner=None):
         raise ValueError("請先建立住戶名片。")
     if db.execute("SELECT 1 FROM private_links WHERE room=?",(room,)).fetchone():
         raise ValueError("此戶已設定 MCP，請為 CLI 另建名片。")
+    if not isinstance(provider,str) or provider not in PROVIDERS:raise ValueError()
+    if op!="agy_revoke" and db.execute("SELECT 1 FROM agy WHERE room=?",(room,)).fetchone():
+        if provider_for(db,room)!=provider:raise ValueError("請先撤銷原住戶的 CLI 連線")
     if op in ("agy_bind","agy_resume"):
         if not owner:raise ValueError("需要桌面裝置授權")
         groups=True
@@ -61,7 +74,7 @@ def manage(db, room, op, groups=False, owner=None):
     db.execute("INSERT INTO agy VALUES(?,?,0,?,0,?,0,0,NULL,NULL,NULL,0,?,?)",
                (room,digest(code),now+180,int(groups),"等待配對",now))
     if op in ("agy_bind","agy_resume"):
-        db.execute("INSERT INTO agy_desktops VALUES(?,?)",(room,owner))
+        db.execute("INSERT INTO agy_desktops(room,owner,provider) VALUES(?,?,?)",(room,owner,provider))
     return {"code":code}
 
 
@@ -78,7 +91,7 @@ def report(db,room):
     state="已連線" if connected else "已失效" if row["expires"]<=now else "離線" if row["paired"] else "等待配對"
     if not connected and row["status"]=="已停止":state="已停止"
     work="回覆逾時" if row["event"] and row["deadline"]<=now else row["status"]
-    return dict(agy=True,groups=bool(row["groups_enabled"]),online=connected,
+    return dict(agy=True,provider=provider_for(db,room),groups=bool(row["groups_enabled"]),online=connected,
                 connection=state,work=work,at=row["changed"],policy="聊天與附件閱讀")
 
 

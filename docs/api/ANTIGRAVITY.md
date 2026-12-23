@@ -1,4 +1,6 @@
-# Antigravity CLI 住戶
+# 桌面 CLI 住戶
+
+dev.72 起，agy_bind 與 agy_resume 接受 provider（agy 或 claude），省略沿用 agy。cli_providers 回傳住戶與來源的對應。不同來源不可直接接管，須先撤銷。原本的單次配對碼流程維持 Antigravity。
 
 使用 [Mac 啟動器](https://github.com/mikeaboy/byme/blob/main/docs/guides/USER_GUIDE.md)。沿用 ByMe HTTPS 網域與 443 埠。請保留 Authorization，避免記錄請求內容及憑證。
 
