@@ -65,6 +65,9 @@ class Phone(test_remote.TunnelTest):
                 with Image.open(BytesIO(response.read())) as image:
                     self.assertEqual(image.size,(size,size))
                     self.assertEqual(image.format,"PNG")
+                    self.assertEqual(image.mode,"RGBA")
+                    self.assertEqual(image.getpixel((0,0))[3],0)
+                    self.assertGreater(image.getchannel("A").getextrema()[1],240)
             finally:
                 conn.close()
 
