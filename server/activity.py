@@ -59,7 +59,7 @@ def history(directory,room):
 
 def current(link, now, event=None):
     """Return a label and timestamp only. A webhook receipt is not a model read."""
-    labels={"group_pass":"暫不接話","created_task":"派送中","created_chat":"派送中","created_group":"派送中","read":"已讀取","replied":"已回覆",
+    labels={"webhook_429":"暫時限流","group_pass":"暫不接話","created_task":"派送中","created_chat":"派送中","created_group":"派送中","read":"已讀取","replied":"已回覆",
             "notice":"已發通知","group_timeout":"群聊回覆逾時","group_unread":"群聊未讀取（逾時）","group_no_reply":"群聊已讀未回覆（逾時）","group_failed":"群聊派送失敗"}
     query="SELECT at,op FROM trace WHERE (op IN ("+",".join("?"*len(labels))+") OR op LIKE 'webhook_%')"
     args=tuple(labels)
@@ -88,6 +88,7 @@ def current(link, now, event=None):
         if jobs and jobs[0][0]>stamp:
             stamp,phase=jobs[0]
             label="已完成" if phase=="finished" else "處理中"
+    if label=="暫時限流" and now-stamp>=90:return dict(label="待命中",at=None)
     if stamp and now-stamp>=30 and label.startswith("群聊"):
         return dict(label="待命中",at=None)
     if stamp and now-stamp>=(GROUP_TIMEOUT_SECONDS if focused else 90) and label in ("等待讀取","處理中","派送中","已讀取"):

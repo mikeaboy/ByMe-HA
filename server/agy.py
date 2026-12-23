@@ -129,7 +129,9 @@ def exchange(store,secret,body):
             group=row["target"]!=key
             if op=="fail":
                 if group:db.execute("DELETE FROM group_turns WHERE event=? AND member=?",(mid,key))
-                finish(db,key,"CLI 執行失敗",now)
+                reason=body.get("reason")
+                label="額度不足" if reason=="quota" else "暫時限流" if reason=="rate" else "CLI 執行失敗"
+                finish(db,key,label,now)
                 return {"ok":True}
             text=media.text_only(body.get("text"),5000)
             if group:

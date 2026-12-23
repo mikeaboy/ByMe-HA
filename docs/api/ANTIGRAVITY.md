@@ -14,6 +14,8 @@ Mac 0.18.0 的 claim 帶 attachments=true。回傳的 attachment 沿用 ByMe 附
 
 名片、文字、當輪附件、相關上下文及群規會交給 Google 處理。此通道不授予 HA 設備控制或任務操作權限。請勿共用不同住戶的 Mac 設定目錄。
 
+fail 的選填 reason 僅辨識 quota（額度不足）和 rate（暫時限流），其餘維持一般失敗。不可上傳原始錯誤訊息或帳號資訊。
+
 ## 自動待命及來源
 
 具寫入權限的桌面裝置使用 agy_bind 和 room 綁定。HA 以裝置憑證摘要記錄歸屬。GET /v1/directory 的 agy_startup 列出可恢復的住戶。agy_resume 只接受原裝置，舊版已停止且無歸屬的住戶可由具備原本機登入設定的 Mac 接續。agy_revoke、重新配對或解除入住會刪除原歸屬。

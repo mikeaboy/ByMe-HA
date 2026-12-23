@@ -251,3 +251,28 @@ class TestAgy(unittest.TestCase):
         self.message(media.pack("check",data),"group:room")
         for job in group_turns.ready_jobs(self.db):group_turns.advance(self.links,job)
         self.assertEqual(self.post(a,attachments=True)["attachment"],data)
+
+    def test_usage_status_and_recovery(self):
+        token=self.pair()
+        for reason,label in [("quota","額度不足"),("rate","暫時限流"),("unexpected","CLI 執行失敗")]:
+            self.message("test")
+            job=self.post(token)
+            self.post(token,"fail",id=job["id"],reason=reason)
+            self.assertEqual(self.post(token),{})
+            self.post(token,"beat")
+            self.assertEqual(self.d.snapshot()["live"][self.key]["label"],label)
+        self.message("new")
+        self.post(token,"reply",id=self.post(token)["id"],text="ok")
+        self.assertEqual(self.d.snapshot()["live"][self.key]["label"],"已回覆")
+
+    def test_mcp_rate_not_quota(self):
+        from server import activity
+        from types import SimpleNamespace
+        from datetime import datetime,timezone
+        now=time.time()
+        with self.db:
+            self.db.execute("CREATE TABLE trace(at TEXT,op TEXT,ref TEXT)")
+            self.db.execute("INSERT INTO trace VALUES(?,?,?)",(datetime.fromtimestamp(now,timezone.utc).isoformat(),"webhook_429","event"))
+        link=SimpleNamespace(path=self.path,archive=self.path)
+        self.assertEqual(activity.current(link,now)["label"],"暫時限流")
+        self.assertEqual(activity.current(link,now+91)["label"],"待命中")

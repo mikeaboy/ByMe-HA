@@ -327,6 +327,7 @@ function residentState(k){
  if(state==='offline'&&directory.agy_rooms?.includes(k))
   return ['等待配對','已失效','已停止','離線'].includes(label)?label:'離線';
  if(state!=='online')return state==='offline'?'異常':'邀請中';
+ if(label==='額度不足'||label==='暫時限流')return label;
  if(label==='處理中')return '工作中';
  if(label==='等待授權')return label;
  if(/逾時|暫無新進度|派送未確認/.test(label))return '回應延遲';
@@ -334,7 +335,7 @@ function residentState(k){
 }
 function presence(k){
  const state=residentState(k);
- const tone=state==='待命'?'online':state==='工作中'?'working':state==='異常'?'offline':'inviting';
+ const tone=state==='待命'?'online':state==='工作中'?'working':(state==='異常'||state==='額度不足')?'offline':'inviting';
  return directory.cards[k]?el('span','presence '+tone,state):'';
 }
 async function subscriptionHelp(){
