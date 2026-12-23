@@ -5,6 +5,7 @@
 | 工作 | 文件 | 驗證出口 |
 | --- | --- | --- |
 | 建立測試環境 | [商店入口](../server/DOCS.md) → [網路部署](operations/DEPLOYMENT.md) | 可用獨立裝置配對 |
+| 接入桌面住戶 | [CLI 通道](api/ANTIGRAVITY.md) → [Mac 操作手冊](https://github.com/mikeaboy/byme/blob/main/docs/guides/USER_GUIDE.md) | 核對原 Mac、心跳、回覆及停止狀態 |
 | 查收發流程 | [服務架構](architecture/SERVER.md) → [資料模型](architecture/DATABASE.md) | 區分訊息、事件與回覆 |
 | 實作裝置端 | [HTTP 契約](api/API_SPEC.md) · [同步](api/WEBSOCKET.md) | 重連不重複寫入 |
 | 串接雲端住戶 | [OAuth](api/OAUTH.md) → [事件](api/EVENTS.md) → [MCP](api/MCP.md) | 同一事件讀取及回覆 |

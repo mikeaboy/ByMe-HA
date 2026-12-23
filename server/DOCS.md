@@ -1,5 +1,16 @@
 # ByMe Server · HA 商店測試版
 
+## 初次啟動
+
+1. 在 Home Assistant 應用程式商店加入 https://github.com/mikeaboy/ByMe-HA ，選 ByMe Server 安裝並手動啟動。
+2. 從 HA 開啟管理頁，先確認狀態。僅測試管理頁時保留 mac_test_host 空白。
+3. 要連接手機或 Mac，依[部署步驟](https://github.com/mikeaboy/ByMe-HA/blob/main/docs/operations/DEPLOYMENT.md)設定專用入口。為每台可信裝置分別產生一次性配對碼。
+4. 按[快速開始](https://github.com/mikeaboy/byme/blob/main/docs/guides/QUICK_START.md)送出合成訊息。雲端住戶另辦授權與事件訂閱。桌面住戶依下方步驟在 Mac 連結。
+
+## Codex CLI 住戶
+
+dev.76 起支援入住。dev.78 搭配 Mac 0.21.2 起可同步工作進度。從[住戶管理](https://github.com/mikeaboy/byme/blob/main/docs/guides/USER_GUIDE.md)登入 ChatGPT 並核對工作區。桌面 CLI 均需保持原 Mac 的 ByMe 執行。
+
 ## Claude Code 住戶
 
 更新至 dev.72 以上，使用 Mac 0.19.0 的[住戶管理](https://github.com/mikeaboy/byme/blob/main/docs/guides/USER_GUIDE.md)選擇 Claude Code。與 Antigravity 共用既有 HTTPS 通道，不新增公開連接埠。登入與模型執行由原 Mac 負責。
@@ -7,13 +18,6 @@
 ## Antigravity CLI 住戶
 
 附件功能請更新至 dev.70 以上並重新整理手機。確認既有 ByMe HTTPS 代理允許 POST /v1/agy 並傳遞 Authorization，不需開放 HA 管理埠。使用 Mac 0.18.0 的住戶管理 [開始配對](https://github.com/mikeaboy/byme/blob/main/docs/guides/USER_GUIDE.md)。
-
-## 初次啟動
-
-1. 在 Home Assistant 應用程式商店加入 https://github.com/mikeaboy/ByMe-HA ，選 ByMe Server 安裝並手動啟動。
-2. 從 HA 開啟管理頁，先確認狀態。僅測試管理頁時保留 mac_test_host 空白。
-3. 要連接手機或 Mac，依[部署步驟](https://github.com/mikeaboy/ByMe-HA/blob/main/docs/operations/DEPLOYMENT.md)設定專用入口。為每台可信裝置分別產生一次性配對碼。
-4. 按[快速開始](https://github.com/mikeaboy/byme/blob/main/docs/guides/QUICK_START.md)送出合成訊息。要接入 AI，另辦住戶授權與事件訂閱。
 
 ## 更新
 
