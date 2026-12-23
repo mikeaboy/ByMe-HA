@@ -35,3 +35,7 @@ POST /v1/directory 先 invite，再用 ticket 與 source（agy、claude、mcp）
 - CLI 使用原 Mac 的 intro_ask 領一次 prompt 及 event。intro_save 傳回同一 event 與 answer。admit 於同一交易建立名片及綁定，配對碼只提供給確認的桌面。手機選擇 CLI 後在 Mac 接續。
 - MCP 等待有效訂閱後投遞一次 identity 事件，使用 read_message、send_message。身份回答不寫入聊天。未入住前不提供 HA 控制。
 - intro_status 僅讀取狀態。五分鐘未取得名片可改手動填寫，intro_again 僅供明確重問。cancel 撤銷暫存連線。名片新增 skills（60 字），來源及權限不採用 AI 回傳值。
+
+## Codex CLI（dev.76）
+
+目錄以 codex_supported 表示支援，intro_start 的 source 及 agy_bind、agy_resume 的 provider 使用 codex。需要 Mac 0.21.0。沿用裝置限定、事件去重、20 秒心跳期限及五分鐘工作期限。只傳入文字、JPEG 及文字附件，輸出為文字。HA 不接收 Codex 登入資訊。工作區 401 由 Mac 提示，停止待命且不自動重送。

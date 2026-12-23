@@ -39,7 +39,7 @@ def handle(directory,db,body,owner):
     row=db.execute("SELECT room,source,owner,event,started,answer FROM onboarding WHERE ticket=?",(ticket,)).fetchone()
     if not row:
         source=body.get("source")
-        if op!="intro_start" or source not in ("claude","agy","mcp") or not directory.links:
+        if op!="intro_start" or source not in ("claude","agy","codex","mcp") or not directory.links:
             raise ValueError("請選擇來源並啟用 HA 連線")
         room="direct:"+secrets.token_hex(12)
         if room in directory.rooms:raise ValueError()

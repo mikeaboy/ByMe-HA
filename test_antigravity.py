@@ -354,7 +354,7 @@ class TestAgy(unittest.TestCase):
         self.assertEqual(send(self.key,str(uuid4())),409)
 
     def test_intro_isolated_one_shot_until_confirmed(self):
-        for source in ("claude","agy"):
+        for source in ("claude","agy","codex"):
             ticket=self.d.change(dict(op="invite"))["ticket"]
             def step(op,owner="mac",**kw):
                 return self.d.change(dict(op=op,ticket=ticket,**kw),owner=owner)
@@ -464,3 +464,17 @@ class TestAgy(unittest.TestCase):
         with patch("time.time",return_value=time.time()+86401):
             self.assertRaises(ValueError,self.d.change,dict(op="intro_status",ticket=t))
             self.assertNotIn(t,[x["ticket"] for x in self.d.snapshot()["pending"]])
+
+    def test_codex_bound_resume_and_revoke(self):
+        def bind(provider,op="agy_resume",owner="desktop"):
+            with self.db:return agy.manage(self.db,self.key,op,owner=owner,provider=provider)
+        token=self.post(bind("codex","agy_bind")["code"],"pair")["token"]
+        snap=self.d.snapshot()
+        self.assertTrue(snap["codex_supported"])
+        self.assertEqual(snap["sources"][self.key],"Codex CLI")
+        self.post(token,"stop")
+        self.assertRaises(ValueError,bind,"claude")
+        self.assertRaises(ValueError,bind,"codex",owner="other")
+        self.assertIn("code",bind("codex"))
+        self.d.change(dict(op="agy_revoke",room=self.key))
+        self.assertRaises(ValueError,bind,"codex")

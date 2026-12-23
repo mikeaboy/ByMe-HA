@@ -37,7 +37,7 @@ def startup(store,owner):
                WHERE d.owner=? OR (d.owner IS NULL AND a.status='已停止' AND a.paired=1)""",(owner,))}
 
 
-PROVIDERS={"agy":"Antigravity CLI","claude":"Claude Code"}
+PROVIDERS={"agy":"Antigravity CLI","claude":"Claude Code","codex":"Codex CLI"}
 
 
 def provider_for(db,room):
