@@ -1,7 +1,7 @@
-"""Opt-in HA catalog. Only the Ingress approval path may issue a service call."""
+"""Opt-in HA catalog. Owner tests and explicitly authorized residents may issue service calls."""
 from contextlib import contextmanager, closing
 from dataclasses import dataclass, replace
-from .appliance_actions import actions, describe, manual
+from .appliance_actions import actions, describe, manual, DuplicateControl
 from hashlib import sha256
 import asyncio
 import html
@@ -259,6 +259,9 @@ def session(token, url, progress=lambda n: None, *, include_areas=False, alias_k
         yield items, control
 
 
+DUPLICATE_SECONDS = 3
+
+
 class Home:
     def __init__(self, directory, credentials, connector=session):
         self.directory = directory
@@ -277,7 +280,7 @@ class Home:
         self.items = {}
         self.pending = {}
         self.test_ticket = secrets.token_hex(24)
-        self.next_request = {}
+        self.last_controls = {}
         self.updated = 0
         self.revision = secrets.token_hex(12)
         self.path = directory.path
@@ -370,6 +373,8 @@ class Home:
                     if self.items.keys() != items.keys():
                         self.invalidate()
                     self.items = items
+                    self.last_controls = {pair: end for pair, end in self.last_controls.items()
+                                          if pair[0] in items}
                     self.updated = time.monotonic()
                     self.last_ok = time.time()
                     self.step = len(STAGES)
@@ -460,15 +465,19 @@ class Home:
             legacy = name == "ha_request_light" and e.kind == "light" and op in ("on", "off")
             if (not (legacy or name == "ha_request_control") or set(args) != {"entity_id", "action"}
                     or "w" not in mode or not isinstance(op, str)
-                    or not (manual(op) or (e.state and op in actions(e)))
-                    or now < self.next_request.get(room, 0)):
+                    or not (manual(op) or (e.state and op in actions(e)))):
                 raise PermissionError()
-            self.next_request[room] = now+60
             if manual(op):
+                if room in self.pending and now < self.pending[room][-1]:
+                    raise PermissionError()
                 self.pending[room] = (secrets.token_hex(16), e.key, binding, op, now+60)
                 self.record(db, room, e.eid, "人工處理 "+op)
                 return {"status": "pending_manual_handling", "expires_in": 60}
             revision = self.revision
+            # Distinct endpoints of a multi-gang wall switch operate independently.
+            control = (e.key, op)
+            if now < self.last_controls.get(control, 0):
+                raise DuplicateControl()
             self.record(db, room, e.eid, "直接控制 "+op)
         # MCP dispatch holds link.access. Do not acquire the directory lock in reverse order.
         attempted = False
@@ -483,6 +492,11 @@ class Home:
                             or not target or target.eid != e.eid or not target.state
                             or op not in actions(target) or "w" not in self.mode(db, room, e.key, binding)):
                         raise PermissionError()
+                    # A concurrent request may have sent the action during discovery.
+                    # Compare arrival time, so a slow HA lookup cannot defeat deduplication.
+                    if now < self.last_controls.get(control, 0):
+                        raise DuplicateControl()
+                    self.last_controls[control] = time.monotonic() + DUPLICATE_SECONDS
                     attempted = True
                     self.updated = 0
                     send(target, op)

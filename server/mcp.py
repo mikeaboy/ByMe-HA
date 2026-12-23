@@ -1,5 +1,6 @@
 """Headless ByMe MCP/OAuth and event transport, extracted from ByMe cedb1fa."""
 from . import chat_content as media
+from .appliance_actions import DuplicateControl
 import unicodedata, re, base64, hashlib, hmac, http.client, ipaddress, json, os, secrets, socket, sqlite3, ssl, sys, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -315,6 +316,9 @@ class Probe:
                 try:
                     data = self.home.request(self.room, self.guard, p["name"], a)
                     return dict(content=[dict(type="text", text=json.dumps(data, ensure_ascii=False))])
+                except DuplicateControl:
+                    return dict(isError=True, content=[dict(type="text",
+                        text="重複控制已攔截。相同設備與動作在 3 秒內已送出，請勿自動重送。")])
                 except Exception:
                     return dict(isError=True, content=[dict(type="text", text="Unavailable or not permitted.")])
             attachment=None

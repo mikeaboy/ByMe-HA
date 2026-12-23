@@ -1,6 +1,10 @@
 """Single-entity actions. No resident-supplied service or target payload."""
 import re
 
+class DuplicateControl(PermissionError):
+    """The same HA endpoint and action were already dispatched."""
+
+
 POWER = {"on": ("turn_on", "開啟"), "off": ("turn_off", "關閉")}
 ACTIONS = {domain: POWER for domain in (
     "light", "switch", "input_boolean", "fan", "climate", "humidifier", "water_heater",

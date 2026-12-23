@@ -203,6 +203,43 @@ class PolicyTest(unittest.TestCase):
         self.assertFalse(self.h.pending)
         self.assertEqual(self.sent,[(LIGHT,"on")])
 
+    def test_direct_dedup_by_endpoint_and_action(self):
+        switch = next(e for e in self.live.values() if e.eid == "switch.kettle")
+        self.h.admin(self.form("grants", w=self.key + "," + switch.key, r=self.key))
+        def control(eid, action):
+            return self.h.request(ROOM,self.guard,"ha_request_control",dict(entity_id=eid,action=action))
+        with patch.object(home.time,"monotonic",return_value=time.monotonic()) as clock:
+            self.ask()
+            self.assertRaises(PermissionError,control,LIGHT,"on")
+            self.assertEqual(self.read()["state"],"off")
+            control(switch.eid,"on")
+            control(LIGHT,"off")
+            start = clock.return_value
+            clock.return_value = start + 2.999
+            self.assertRaises(PermissionError,control,LIGHT,"off")
+            clock.return_value = start + 3
+            control(LIGHT,"off")
+        self.assertEqual(self.sent, [(LIGHT,"on"),(switch.eid,"on"),(LIGHT,"off"),(LIGHT,"off")])
+
+    def test_manual_pending_does_not_block_control(self):
+        self.allow("w")
+        self.manual_request()
+        self.assertRaises(PermissionError,self.manual_request)
+        self.assertEqual(self.ask()["status"],"ha_accepted")
+        self.assertIn(ROOM,self.h.pending)
+
+    def test_duplicate_during_discovery(self):
+        self.allow("w")
+        original = self.h.open
+        @contextmanager
+        def concurrent():
+            self.h.open = original
+            self.ask()
+            yield self.live, lambda *args:self.sent.append(args)
+        self.h.open = concurrent
+        self.assertRaises(PermissionError,self.ask)
+        self.assertEqual(self.sent,[(LIGHT,"on")])
+
     def test_revoked_during_live_check(self):
         self.allow("rw")
         @contextmanager
@@ -292,6 +329,17 @@ class PolicyTest(unittest.TestCase):
         self.h=home.Home(self.directory,self.vault,self.connection)
         self.h.refresh()
         self.assertRaises(KeyError,self.read)
+
+    def test_mcp_duplicate_message(self):
+        self.allow("w")
+        p=mcp.Probe(self.directory.path.parent/"private.sqlite")
+        self.addCleanup(p.db.close)
+        p.home,p.room,p.guard=self.h,ROOM,self.guard
+        self.ask()
+        reply=p.rpc("tools/call",dict(name="ha_request_control",arguments=dict(entity_id=LIGHT,action="on")))
+        self.assertTrue(reply["isError"])
+        self.assertIn("重複控制已攔截",reply["content"][0]["text"])
+        self.assertEqual(self.sent,[(LIGHT,"on")])
 
     def test_mcp(self):
         p=mcp.Probe(self.directory.path.parent/"private.sqlite")
