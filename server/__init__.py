@@ -129,7 +129,7 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 if not 0<size<=65536 or browser or self.headers.get("Origin"):
                     return self.respond(400,{})
                 try:
-                    result=exchange(path,token,json.loads(self.rfile.read(size)))
+                    result=exchange(path,token,json.loads(self.rfile.read(size)),directory.links.member_presence)
                 except PermissionError:
                     return self.respond(401,{})
                 return self.respond(200,result)
@@ -254,7 +254,17 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                        and self.headers.get("X-ByMe-Group")=="turns")
                 if group:
                     eligible={k for k,state in directory.links.presence().items() if state=="online"}
+                private=directory and directory.links and room.startswith("direct:")
+                connected=private and directory.links.presence().get(room)=="online"
                 db.execute("BEGIN IMMEDIATE")
+                if private and db.execute("SELECT 1 FROM cards WHERE room=?",(room,)).fetchone():
+                    from .agy import online
+                    cli=db.execute("SELECT * FROM agy WHERE room=?",(room,)).fetchone()
+                    if cli is not None:
+                        import time as clock
+                        connected=online(cli,clock.time())
+                    if not connected and not db.execute("SELECT 1 FROM messages WHERE id=?",(mid,)).fetchone():
+                        return self.respond(409,{"error":"住戶未連線，無法傳送私訊"})
                 if db.execute("SELECT 1 FROM removed_rooms WHERE room=?",(room,)).fetchone():
                     return self.respond(400,{})
                 inserted=db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",

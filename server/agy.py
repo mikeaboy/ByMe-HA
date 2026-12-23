@@ -110,7 +110,7 @@ def finish(db,key,status,now):
                   status=?,changed=? WHERE room=?""",(status,now,key))
 
 
-def exchange(store,secret,body):
+def exchange(store,secret,body,member_presence=None):
     if not isinstance(body,dict) or not re.fullmatch(r"[A-Za-z0-9_-]{32,43}",secret):
         raise PermissionError()
     with closing(sqlite3.connect(store)) as db,db:
@@ -188,7 +188,7 @@ def exchange(store,secret,body):
             if not active or key not in turns.members(db,target):
                 db.execute("DELETE FROM group_turns WHERE event=?",(mid,))
                 return {}
-            text,attachment=media.split(turns.context(db,target,active[3],seq,card["name"],mid))
+            text,attachment=media.split(turns.context(db,target,active[3],seq,card["name"],mid,member_presence))
             db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(now+300,mid))
         else:return {}
         db.execute("""UPDATE agy SET event=?,target=?,seq=?,deadline=?,status='處理中',changed=? WHERE room=?""",

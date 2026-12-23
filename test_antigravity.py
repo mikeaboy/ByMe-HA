@@ -93,6 +93,8 @@ class TestAgy(unittest.TestCase):
         job=self.post(a)
         self.assertEqual(job["kind"],"group")
         self.assertIn("group",job["text"])
+        self.assertIn("member_status",job["text"])
+        self.assertIn("線上",job["text"])
         self.assertTrue(self.post(a,"reply",id=job["id"],text="reply")["ok"])
         api=make_server(self.path,["x"*40],self.d.rooms,directory=self.d)
         self.addCleanup(api.server_close)
@@ -159,13 +161,17 @@ class TestAgy(unittest.TestCase):
 
     def test_group_kick(self):
         a=self.pair(groups=True)
-        self.pair(self.other)
+        other=self.pair(self.other)
+        self.card("OutsideGroup")
         key=self.d.change(dict(op="group",name="Circle",members=[self.key,self.other]))["room"]
         with self.db:
             seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES('test',?,'hello')",(key,)).lastrowid
             group_turns.enqueue(self.db,key,seq,{self.key})
         group_turns.advance(self.links,group_turns.ready_jobs(self.db)[0])
+        self.post(other,"stop")
         job=self.post(a)
+        self.assertIn("離線",job["text"])
+        self.assertNotIn("OutsideGroup",job["text"])
         self.d.change(dict(op="group_remove",room=key,member=self.key))
         self.assertFalse(self.post(a,"reply",id=job["id"],text="stale")["ok"])
 
@@ -324,3 +330,25 @@ class TestAgy(unittest.TestCase):
             self.post(token,"stop")
             self.assertEqual(status()["work"],"已停止")
             self.assertEqual(status()["connection"],"已停止")
+
+    def test_offline_private_rejects_new_preserves_history_and_group(self):
+        from uuid import uuid4
+        token=self.pair(groups=True)
+        api=make_server(self.path,["x"*40],self.d.rooms,directory=self.d)
+        self.addCleanup(api.server_close)
+        Thread(target=api.serve_forever,daemon=True).start()
+        self.addCleanup(api.shutdown)
+        def send(room,mid):
+            with closing(HTTPConnection(*api.server_address,timeout=3)) as conn:
+                conn.request("POST","/v1/messages",json.dumps(dict(room=room,id=mid,body="hello")),
+                             {"Authorization":"Bearer "+"x"*40,"X-ByMe-Group":"turns"})
+                return conn.getresponse().status
+        old=str(uuid4())
+        self.assertEqual(send(self.key,old),200)
+        with patch("time.time",return_value=time.time()+25):
+            self.assertEqual(send(self.key,str(uuid4())),409)
+            self.assertEqual(send(self.key,old),200)
+            self.assertEqual(send("group:room",str(uuid4())),200)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM messages WHERE room=?",(self.key,)).fetchone()[0],1)
+        self.post(token,"stop")
+        self.assertEqual(send(self.key,str(uuid4())),409)

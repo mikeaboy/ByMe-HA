@@ -23,3 +23,7 @@ fail 的選填 reason 僅辨識 quota（額度不足）和 rate（暫時限流�
 具寫入權限的桌面裝置使用 agy_bind 和 room 綁定。HA 以裝置憑證摘要記錄歸屬。GET /v1/directory 的 agy_startup 列出可恢復的住戶。agy_resume 只接受原裝置，舊版已停止且無歸屬的住戶可由具備原本機登入設定的 Mac 接續。agy_revoke、重新配對或解除入住會刪除原歸屬。
 
 sources 顯示連線類型。source_notes 為屋主備註，使用 source_note、room、note 更新。留空清除，不放入模型對話。
+
+## 私訊與群組狀態（dev.74）
+
+住戶未連線時，POST /v1/messages 新私訊回傳 HTTP 409，不寫入待送佇列。相同 ID 及內容的成功請求仍可查回原結果。群組照常收訊。群聊上下文的 member_status 僅列本群住戶名稱與讀取時連線狀態，與發送當下的 subscribed_at_send 分開。

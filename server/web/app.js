@@ -234,7 +234,19 @@ function sourcePrefix(k){
  const note=directory.source_notes?.[k];
  return source+(note?' · '+note:'')+' · ';
 }
+function blocked(k){
+ return !!directory.cards?.[k]&&(!healthy||directory.presence?.[k]!=='online');
+}
+function memberBadge(id){
+ const badge=el('span','member-status',residentState(id));
+ badge.dataset.member=id;
+ return badge;
+}
 function signal(){
+ for(const badge of sheet.querySelectorAll('.member-status')){
+  const id=badge.dataset.member;
+  badge.textContent=directory.groups?.[room]?.includes(id)?residentState(id):'已離開';
+ }
  const connection=sheet.querySelector('.cli-connection');
  if(connection&&room){
   const info=directory.live?.[room];
@@ -264,7 +276,7 @@ async function pull(){
   rows.push(...value);more=value.length===100;
  }
  if(gen!==generation)return;
- const changed=!!directory.readonly!==!!d.readonly||(room&&!isGroup(room)&&(
+ const changed=(!healthy&&room&&!!d.cards[room])||!!directory.readonly!==!!d.readonly||(room&&!isGroup(room)&&(
   !!directory.chat_only?.includes(room)!==!!d.chat_only?.includes(room)||
   (directory.presence?.[room]==='online')!==(d.presence?.[room]==='online')));lastPull=Date.now();
  directory=d;messages=rows;healthy=true;
@@ -289,7 +301,7 @@ async function sync(force=false){
  if(!connected)return;
  while(inflight){await inflight;if(!force||!connected)return}
  const gen=generation;
- const job=pull().catch(e=>{if(gen===generation){const stale=healthy;healthy=false;signal();if(stale&&connected){if(!room)renderList();else if(directory.cards[room])head.querySelector('.presence')?.replaceWith(presence(room))}if(force&&connected)problem(e.message)}});
+ const job=pull().catch(e=>{if(gen===generation){const stale=healthy;healthy=false;signal();if(stale&&connected){if(!room)renderList();else if(directory.cards[room]){head.querySelector('.presence')?.replaceWith(presence(room));foot.replaceChildren(el('p','hint','正在重連，暫停私訊'))}}if(force&&connected)problem(e.message)}});
  inflight=job;await job;if(inflight===job)inflight=null;
 }
 async function change(body){
@@ -613,7 +625,7 @@ function ruleArea(value=''){
 }
 function details(){
  const k=room,card=directory.cards[k],group=isGroup(k);
- if(directory.readonly)return box(name(k),el('p','hint','僅供閱覽'),el('p','',group?(directory.rules?.[k]||'未設定群規'):(card?.core||'')));
+ if(directory.readonly)return box(name(k),el('p','hint','僅供閱覽'),el('p','',group?(directory.rules?.[k]||'未設定群規'):(card?.core||'')),...(group?directory.groups[k].map(id=>div('flex',el('span','grow',name(id)),memberBadge(id))):[]));
  const content=[div('flex',avatar(k),el('strong','',name(k))),directory.cards[k]?presence(k):el('p','hint',residentState(k))];
  if(group){
   const previous=directory.rules?.[k]||'',area=ruleArea(previous);
@@ -644,7 +656,7 @@ function details(){
   }
   content.push(el('p','caption','群組成員 · '+members.length+' 位'));
   for(const id of members){
-   const row=button(name(id),()=>openRoom(id),'item');row.replaceChildren(avatar(id,true),el('span','grow',name(id)),icon('next'));
+   const row=button(name(id),()=>openRoom(id),'item');row.replaceChildren(avatar(id,true),el('span','grow',name(id)),memberBadge(id),icon('next'));
    if(k==='group:room'||members.length<2)content.push(row);
    else content.push(div('member',row,button('移出',()=>confirmAction('移出成員？','將「'+name(id)+'」移出「'+name(k)+'」並取消本群待回覆訊息。私聊與其他群組不受影響。',async()=>{
     await change({op:'group_remove',room:k,member:id});closeSheet();toast('已移出群組');
@@ -696,6 +708,10 @@ function openRoom(k,restoring=false){
   controls.append(button('活動紀錄',journal,'subscription-help'));
   head.append(controls);
  }
+ if(blocked(k)){
+  foot.replaceChildren(el('p','hint','住戶未連線，暫停私訊'+(drafts.get(k)||files.has(k)?' · 已保留草稿':'')));
+  renderChat();return;
+ }
  const input=el('textarea');input.rows=1;input.placeholder='輸入訊息';input.setAttribute('aria-label','訊息');input.maxLength=12000;
  input.value=drafts.get(k)||'';
  const picker=el('input'),preview=div('attachment-preview');
@@ -727,6 +743,7 @@ function openRoom(k,restoring=false){
  input.ondragover=e=>e.preventDefault();
  input.ondrop=e=>{e.preventDefault();add(e.dataTransfer.files)};
  const send=button('送出',async()=>{
+  if(blocked(k))return toast('住戶未連線，暫停私訊');
   const text=input.value,file=files.get(k);
   if((!text.trim()&&!file)||sending)return;
   if(text.includes('\x1e'))return toast('請移除無法傳送的控制字元');
@@ -742,7 +759,7 @@ function openRoom(k,restoring=false){
    }
    await sync(true);
    if(room===k)main.scrollTop=main.scrollHeight;
-  }catch(e){toast('未確認送達，請保留原文重試。'+e.message)}
+  }catch(e){if(e.message.includes('住戶未連線')){toast(e.message);sync()}else toast('未確認送達，請保留原文重試。'+e.message)}
   finally{sending=false;setTimeout(()=>{if(room===k)send.disabled=!input.value.trim()&&!files.has(k)},0)}
  },'send','send');
  input.oninput=()=>{drafts.set(k,input.value);send.disabled=!input.value.trim()&&!files.has(k);input.rows=Math.min(5,input.value.split('\n').length)};

@@ -94,13 +94,13 @@ def active_turn(db,key,mid):
         WHERE t.event=? AND t.member=? AND t.seq>max(p.floor,coalesce(j.floor,0)) AND d.used<d.cap AND (t.deadline IS NULL OR (t.deadline>0 AND t.deadline+86400>?) OR t.deadline<?)""",(mid,key,time.time(),-time.time())).fetchone()
 
 
-def refresh(store,key,mid):
+def refresh(store,key,mid,member_presence=None):
     with closing(sqlite3.connect(store)) as db,db:
         db.execute("BEGIN")
         job=active_turn(db,key,mid)
         if not job or key not in members(db,job[0]):return None
         room,seq,actor,floor,*_=job
-        return context(db,room,floor,seq,actor,mid)
+        return context(db,room,floor,seq,actor,mid,member_presence)
 
 
 class ReplyRequired(ValueError):
@@ -153,7 +153,7 @@ def publish(db,key,mid,reply):
     return True
 
 
-def context(db,room,floor,target,actor,mid):
+def context(db,room,floor,target,actor,mid,member_presence=None):
     if room!="group:room":
         joined=db.execute("""SELECT floor FROM join_points JOIN group_turns
             USING(room,member) WHERE room=? AND event=?""",(room,mid)).fetchone()
@@ -171,7 +171,16 @@ def context(db,room,floor,target,actor,mid):
     if anchor and not db.execute("""SELECT 1 FROM group_sources JOIN messages ON seq=reply
         WHERE room=? AND reply=? AND target=? AND reply>?""",(room,anchor,target,floor)).fetchone():
         anchor=None
-    header=json.dumps({"conversation_type":"group","mode_settings":settings(db,room),"owner_rules":rules[0] if rules else "",
+    from . import agy
+    states=member_presence(allowed) if member_presence else {}
+    cursor=db.cursor()
+    cursor.row_factory=sqlite3.Row
+    now=time.time()
+    for cli in cursor.execute("SELECT room,paired,expires,seen FROM agy"):
+        if cli["room"] in allowed:
+            states[cli["room"]]="線上" if agy.online(cli,now) else "離線"
+    header=json.dumps({"member_status":[{"name":name,"status":states.get(key,"未連線")} for key,name in roster],
+                       "conversation_type":"group","mode_settings":settings(db,room),"owner_rules":rules[0] if rules else "",
                        "reply_allowed":True,"group":title[0] if title else "共用客廳","you":actor,
                        "user":"使用者","members":[name for _,name in roster],
                        "subscribed_at_send":[name for key,name in roster if key in recipients],
@@ -280,7 +289,7 @@ def advance(links,job):
                                 return
                         done(label+"（逾時）" if first else "未讀取（逾時）")
                 return
-            body=context(db,room,floor,seq,actor,mid)
+            body=context(db,room,floor,seq,actor,mid,getattr(links,"member_presence",None))
             with db:
                 if not db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(time.time()+GROUP_TIMEOUT_SECONDS,mid)).rowcount:return
             result=mcp.send(link.path,body,link.transport,kind="group",archive=link.archive,room_id=mid)

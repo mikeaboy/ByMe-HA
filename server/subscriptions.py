@@ -85,6 +85,7 @@ class Subscriptions:
             else:
                 probe.db.execute("DELETE FROM subs")
                 probe.db.execute("DELETE FROM saved.renewals")
+        guard.member_presence=self.member_presence
         guard.deliveries=DeliveryGate()
         link=Binding(guard,path,archive,route,self.transport)
         self.links[room]=link
@@ -168,6 +169,19 @@ class Subscriptions:
     def presence(self):
         with self.directory.lock:
             return self._presence()
+
+    def member_presence(self,keys):
+        # Called during group reads under a delivery or SQLite lock.
+        # Avoid acquiring the directory lock or inspecting unrelated residents.
+        result={}
+        for key in keys:
+            link=self.links.get(key)
+            if link:
+                try:
+                    result[key]="線上" if self.active(link) else "離線"
+                except sqlite3.Error:
+                    result[key]="未知"
+        return result
 
     def _presence(self):
         from .agy import presence

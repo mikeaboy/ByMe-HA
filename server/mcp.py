@@ -339,7 +339,7 @@ class Probe:
                 text=row[0]
                 if self.private and row[1]=="group" and row[2] is None and hasattr(self,"store"):
                     from . import group_turns
-                    text=group_turns.refresh(self.store,self.room,mid)
+                    text=group_turns.refresh(self.store,self.room,mid,getattr(getattr(self,"guard",None),"member_presence",None))
                     if text is None:
                         return dict(isError=True,content=[dict(type="text",text="Discussion closed or replaced. Do not reply.")])
                 if row[1]=="task":
