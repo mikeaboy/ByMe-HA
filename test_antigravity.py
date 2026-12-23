@@ -478,3 +478,14 @@ class TestAgy(unittest.TestCase):
         self.assertIn("code",bind("codex"))
         self.d.change(dict(op="agy_revoke",room=self.key))
         self.assertRaises(ValueError,bind,"codex")
+
+    def test_cancel_timeout_release_claim_without_replay(self):
+        token=self.pair()
+        for why,label in (("cancelled","已取消本次回覆"),("timeout","回覆逾時")):
+            self.message("test")
+            job=self.post(token)
+            self.assertTrue(self.post(token,"fail",id=job["id"],reason=why)["ok"])
+            self.assertEqual(self.d.snapshot()["live"][self.key]["label"],label)
+            self.assertFalse(self.post(token,"reply",id=job["id"],text="late")["ok"])
+            self.assertFalse(self.post(token))
+            self.assertEqual(self.d.snapshot()["presence"][self.key],"online")

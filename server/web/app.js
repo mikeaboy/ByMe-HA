@@ -349,6 +349,8 @@ function residentState(k){
  if(state!=='online')return state==='offline'?'異常':'邀請中';
  if(label==='額度不足'||label==='暫時限流')return label;
  if(label==='處理中')return '工作中';
+ if(label==='CLI 執行失敗')return '異常';
+ if(label==='回覆逾時'&&directory.agy_rooms?.includes(k))return '待命';
  if(label==='等待授權')return label;
  if(/逾時|暫無新進度|派送未確認/.test(label))return '回應延遲';
  return '待命';

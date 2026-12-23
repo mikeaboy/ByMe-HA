@@ -39,3 +39,7 @@ POST /v1/directory 先 invite，再用 ticket 與 source（agy、claude、mcp）
 ## Codex CLI（dev.76）
 
 目錄以 codex_supported 表示支援，intro_start 的 source 及 agy_bind、agy_resume 的 provider 使用 codex。需要 Mac 0.21.0。沿用裝置限定、事件去重、20 秒心跳期限及五分鐘工作期限。只傳入文字、JPEG 及文字附件，輸出為文字。HA 不接收 Codex 登入資訊。工作區 401 由 Mac 提示，停止待命且不自動重送。
+
+## Codex 回合中止（dev.77）
+
+fail 可帶 reason 為 cancelled 或 timeout。僅結束匹配中的事件，不清除配對，不重送先前訊息。CLI 執行失敗另顯示異常。
