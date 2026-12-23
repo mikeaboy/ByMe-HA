@@ -464,9 +464,37 @@ class Home:
                     or now < self.next_request.get(room, 0)):
                 raise PermissionError()
             self.next_request[room] = now+60
-            self.pending[room] = (secrets.token_hex(16), e.key, binding, args["action"], now+60)
-            self.record(db, room, e.eid, "申請 "+args["action"])
-            return {"status": "pending_owner_approval", "expires_in": 60}
+            if manual(op):
+                self.pending[room] = (secrets.token_hex(16), e.key, binding, op, now+60)
+                self.record(db, room, e.eid, "人工處理 "+op)
+                return {"status": "pending_manual_handling", "expires_in": 60}
+            revision = self.revision
+            self.record(db, room, e.eid, "直接控制 "+op)
+        # MCP dispatch holds link.access. Do not acquire the directory lock in reverse order.
+        attempted = False
+        try:
+            with self.open() as (live, send):
+                with self.lock, self.db() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    target = live.get(e.key)
+                    if (revision != self.revision or time.monotonic() >= now + 60
+                            or self.directory.links.links.get(room) is not link
+                            or link.guard is not guard or not self.fresh()
+                            or not target or target.eid != e.eid or not target.state
+                            or op not in actions(target) or "w" not in self.mode(db, room, e.key, binding)):
+                        raise PermissionError()
+                    attempted = True
+                    self.updated = 0
+                    send(target, op)
+                    self.record(db, room, e.eid, "HA 已接收 "+op)
+        except Exception:
+            if not attempted:
+                raise
+            with self.db() as db:
+                self.record(db, room, e.eid, "結果未知，勿重送 "+op)
+            return {"status": "outcome_unknown", "retry": False}
+        self.refresh()
+        return {"status": "ha_accepted", "entity_id": e.eid, "action": op, "retry": False}
 
     def clear_permissions(self):
         self.step, self.failure = -1, ""
@@ -487,8 +515,8 @@ class Home:
 
     def save_grants(self, room, binding, fields, template=None):
         # Caller holds the policy lock and has checked the form revision.
-        read = set(fields.get("r", []))
-        write = set(fields.get("w", []))
+        read = {k for value in fields.get("r", []) for k in value.split(",")}
+        write = {k for value in fields.get("w", []) for k in value.split(",")}
         requested = {k: ("r" if k in read else "") + ("w" if k in write else "")
                      for k in read | write}
         fresh = self.fresh()
@@ -522,7 +550,7 @@ class Home:
                     entity = self.items.get(key)
                     self.record(db, room, entity.eid if entity else "-", "權限 " + requested.get(key, "撤銷"))
         self.invalidate()
-        return f"已儲存此住戶的家電權限，共 {len(requested)} 項。"
+        return "已儲存此住戶的家電權限。"
 
     def admin(self, fields):
         def one(k):
@@ -584,15 +612,13 @@ class Home:
                 del self.pending[room]
                 entity = self.items[key]
                 with self.db() as db:
-                    self.record(db, room, entity.eid, "拒絕" if action=="ha-reject" else "核准，待重驗 "+op)
-                if action == "ha-reject":
-                    return "已拒絕。"
-                if manual(op):
-                    with self.db() as db:
-                        if time.monotonic() >= deadline or "w" not in self.mode(db,room,key,binding):
-                            raise PermissionError()
-                        self.record(db, room, entity.eid, "屋主已接手，未送出 HA 指令")
-                    return "已由屋主接手，請人工處理。ByMe 未送出設備指令。"
+                    if not manual(op) or time.monotonic() >= deadline or "w" not in self.mode(db,room,key,binding):
+                        raise PermissionError()
+                    if action == "ha-reject":
+                        self.record(db, room, entity.eid, "拒絕人工請求")
+                        return "已拒絕。"
+                    self.record(db, room, entity.eid, "屋主已接手，未送出 HA 指令")
+                return "已由屋主接手，請人工處理。ByMe 未送出設備指令。"
             else:
                 key = one("key")
                 e = self.items[key]
@@ -619,25 +645,7 @@ class Home:
                         raise PermissionError()
                     self.record(db, room, e.eid, action)
                 self.invalidate()
-                return "權限已更新，舊的待核准請求已失效。"
-
-        # No policy lock during discovery. Serialize final decision with revocation.
-        try:
-            with self.open() as (live, send):
-                with self.directory.lock, self.directory.links.links[room].access, self.lock, self.db() as db:
-                    if (one("revision") != self.revision or time.monotonic() >= deadline
-                            or not self.fresh() or not live[key].state or op not in actions(live[key])
-                            or "w" not in self.mode(db, room, key, binding)):
-                        raise PermissionError()
-                    send(live[key], op)
-                    self.record(db, room, entity.eid, "HA 已接收 "+op)
-                    self.updated = 0
-            self.refresh()
-            return "HA 已接受指令，請核對設備實際狀態。"
-        except Exception:
-            with self.db() as db:
-                self.record(db, room, entity.eid, "未執行或結果未知")
-            return "重驗或執行失敗，請核對設備，勿自動重送。"
+                return "權限已更新，舊的人工請求已失效。"
 
     def render(self, csrf, cards, parts=None):
         from html import escape
@@ -660,7 +668,7 @@ class Home:
             status = "清單已同步" if self.fresh() else "同步尚未完成或失效，禁止讀取與控制"
             unbind = (
                 '<details class="device"><summary>解除 Token 綁定</summary>'
-                '<p>解除後可立即綁定新 Token。ByMe 會刪除本機 Token、設備授權、自訂範本與待核准請求，保留聊天紀錄。'
+                '<p>解除後可立即綁定新 Token。ByMe 會刪除本機 Token、設備授權、自訂範本與人工請求，保留聊天紀錄。'
                 '如要讓舊 Token 失效，請另至 HA 撤銷。</p>'
                 + form({"confirm_remove": "DELETE"}, [("forget", "確認解除綁定")])
                 + '<a href="./#settings">取消</a></details>')
@@ -671,8 +679,8 @@ class Home:
             for room, (rid,key,_,op,until) in self.pending.items():
                 if until > time.monotonic() and room in cards and key in self.items:
                     device = self.items[key]
-                    confirm = "接手處理" if manual(op) else "允許一次"
-                    out.append(f'<h3>待確認 · {escape(cards[room]["name"])} ({escape(room[-8:])})</h3>'
+                    confirm = "接手處理"
+                    out.append(f'<h3>待處理 · {escape(cards[room]["name"])} ({escape(room[-8:])})</h3>'
                                f'<p>{escape(device.name)} · {escape(device.eid)}</p>'
                                f'<p><strong>{escape(describe(device, op))}</strong></p>'
                                '<small>請先核對設備與連動效果，操作可能影響其他設備。</small>'

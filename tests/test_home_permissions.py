@@ -83,7 +83,10 @@ class PolicyTest(unittest.TestCase):
         return self.h.request(ROOM,self.guard,"ha_get_state",{"entity_id":LIGHT})
 
     def ask(self):
-        self.h.request(ROOM,self.guard,"ha_request_light",{"entity_id":LIGHT,"action":"on"})
+        return self.h.request(ROOM,self.guard,"ha_request_light",{"entity_id":LIGHT,"action":"on"})
+
+    def manual_request(self):
+        self.h.request(ROOM,self.guard,"ha_request_control",{"entity_id":LIGHT,"action":"manual:檢查燈泡"})
         return self.form("confirm",rid=self.h.pending[ROOM][0])
 
     def test_default_closed_and_cross_room(self):
@@ -151,7 +154,7 @@ class PolicyTest(unittest.TestCase):
         self.assertNotIn('<option value="客廳"',self.h.render("csrf",self.cards))
         self.assertEqual(self.read()["state"],"off")
 
-    def test_control_requires_specific_permission_and_approval(self):
+    def test_direct_control_requires_specific_permission(self):
         lock = next(e for e in self.live.values() if e.eid == "lock.door")
         self.h.admin(self.form("grants", r=lock.key))
         args = dict(entity_id=lock.eid, action="unlock")
@@ -161,13 +164,10 @@ class PolicyTest(unittest.TestCase):
         for invalid in (dict(args, area_id="all"),dict(args,action="switch.turn_on"),dict(args,action="on")):
             self.assertRaises(PermissionError,request,invalid)
         self.assertIn("unlock",self.h.request(ROOM,self.guard,"ha_list_entities",{})[0]["actions"])
-        self.assertEqual(request(args)["status"],"pending_owner_approval")
-        self.assertFalse(self.sent)
-        self.assertIn("解鎖 · lock.unlock", self.h.render("csrf",self.cards))
-        confirm = self.form("confirm",rid=self.h.pending[ROOM][0])
-        self.h.admin(confirm)
+        self.assertEqual(request(args)["status"],"ha_accepted")
+        self.assertFalse(self.h.pending)
         self.assertEqual(self.sent,[("lock.door","unlock")])
-        self.assertRaises(KeyError,self.h.admin,confirm)
+        self.assertRaises(PermissionError,request,args)
 
     def test_sensor_manual_request(self):
         sensor = next(e for e in self.live.values() if e.kind == "sensor")
@@ -198,12 +198,45 @@ class PolicyTest(unittest.TestCase):
     def test_single_use(self):
         self.allow("w")
         self.assertRaises(PermissionError,self.read)
-        confirm = self.ask()
+        self.assertEqual(self.ask()["status"],"ha_accepted")
         self.assertRaises(PermissionError,self.ask)
-        self.assertEqual(self.sent,[])
-        self.h.admin(confirm)
-        self.assertRaises(KeyError,self.h.admin,confirm)
+        self.assertFalse(self.h.pending)
         self.assertEqual(self.sent,[(LIGHT,"on")])
+
+    def test_revoked_during_live_check(self):
+        self.allow("rw")
+        @contextmanager
+        def changed():
+            self.h.admin(self.form("stop"))
+            yield self.live, lambda *args:self.sent.append(args)
+        self.h.open = changed
+        self.assertRaises(PermissionError,self.ask)
+        self.assertFalse(self.sent)
+
+    def test_unknown_outcome_not_retried(self):
+        self.allow("rw")
+        def send(e,op):
+            self.sent.append(op)
+            raise TimeoutError()
+        @contextmanager
+        def broken():
+            yield self.live, send
+        self.h.open = broken
+        self.assertEqual(self.ask(),{"status":"outcome_unknown","retry":False})
+        self.assertEqual(self.sent,["on"])
+        self.assertRaises(PermissionError,self.ask)
+
+    def test_whole_device(self):
+        keys = ",".join(self.live)
+        self.h.admin(self.form("grants",w=keys))
+        enabled = self.h.request(ROOM,self.guard,"ha_list_entities",{})
+        self.assertEqual(len(enabled),len(self.live))
+        self.assertEqual(len(self.live),5)
+        html = self.h.render("csrf",self.cards)
+        self.assertEqual(html.count('class="appliance"'),len(self.cards))
+        self.assertNotIn('class="unit"',html)
+        self.h.admin(self.form("grants"))
+        self.assertFalse(self.h.request(ROOM,self.guard,"ha_list_entities",{}))
 
     def test_untrusted_action(self):
         self.allow("rw")
@@ -212,11 +245,10 @@ class PolicyTest(unittest.TestCase):
                               dict(entity_id=LIGHT,**a))
         self.assertFalse(self.sent)
 
-    def test_replacement_before_approval(self):
+    def test_replacement_before_send(self):
         self.allow("rw")
-        f=self.ask()
         self.live=snapshot(device="new")
-        self.h.admin(f)
+        self.assertRaises(PermissionError,self.ask)
         self.assertFalse(self.sent)
         self.h.refresh()
         self.live=snapshot()
@@ -233,7 +265,7 @@ class PolicyTest(unittest.TestCase):
 
     def test_close_and_reopen(self):
         self.allow("rw")
-        f=self.ask()
+        f=self.manual_request()
         self.h.admin(self.form("close"))
         self.h.admin(self.form("open"))
         self.assertRaises(PermissionError,self.h.admin,f)
@@ -241,11 +273,11 @@ class PolicyTest(unittest.TestCase):
 
     def test_chat_only(self):
         self.allow("rw")
-        f=self.ask()
+        f=self.manual_request()
         with self.h.db() as db:
             db.execute("INSERT INTO chat_only VALUES(?)",(ROOM,))
             db.execute("DELETE FROM chat_only")
-        self.h.admin(f)
+        self.assertRaises(PermissionError,self.h.admin,f)
         self.assertFalse(self.sent)
         self.assertRaises(KeyError,self.read)
 
@@ -292,7 +324,7 @@ class PolicyTest(unittest.TestCase):
                     for target in ("overview", "people", "home", "devices", "settings"):
                         self.assertEqual(page.count(f'<section id="{target}"'), 1)
                     self.assertIn('type="search"', page)
-                    self.assertIn("溫度感測器", page)
+                    self.assertIn("多功能裝置", page)
                     self.assertNotIn("加入開放清單", page)
                     self.assertIn('<script nonce="', page)
                     self.assertNotIn(SECRET,page)
@@ -305,23 +337,23 @@ class PolicyTest(unittest.TestCase):
                         urlopen(public,urlencode(f,doseq=True).encode())
                     self.assertEqual(ex.exception.code,403)
                     result=urlopen(url,urlencode(f,doseq=True).encode()).read().decode()
-                    self.assertIn("已授權 1 項",result)
+                    self.assertIn("已授權 1 台",result)
                 finally:
                     app.shutdown()
                     t.join()
 
     def test_denied(self):
         self.allow("rw")
-        f = self.ask()
+        f = self.manual_request()
         self.h.admin(dict(f, action=["ha-reject"]))
         self.assertRaises(KeyError,self.h.admin,f)
         self.assertEqual(self.sent,[])
 
     def test_expired(self):
         self.allow("rw")
-        f = self.ask()
+        f = self.manual_request()
         self.h.pending[ROOM] = (*self.h.pending[ROOM][:-1], 0)
-        self.h.admin(f)
+        self.assertRaises(PermissionError,self.h.admin,f)
         self.assertFalse(self.sent)
 
     def test_owner_recovery_after_auth_failure(self):
@@ -405,7 +437,7 @@ class PolicyTest(unittest.TestCase):
 
     def test_lost_key_disables_cached_state_and_approval(self):
         self.allow("rw")
-        confirm = self.ask()
+        confirm = self.manual_request()
         self.vault.key.unlink()
         self.assertRaises(PermissionError, self.read)
         self.h.refresh()

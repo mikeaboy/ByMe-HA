@@ -22,7 +22,7 @@ def page(nonce, chat, auth, count, residents, devices, parts, cleanup, note, imp
         f'<a href="#{key}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="{path}"/></svg>{title}</a>'
         for key, title, path in PAGES)
     state = parts.get("state", "尚未連線")
-    pending = parts.get("pending") or '<p class="muted">目前沒有待核准的操作</p>'
+    pending = parts.get("pending") or '<p class="muted">目前沒有人工請求</p>'
     warning = '<p>隔離預覽中，外部派送及 Tunnel 尚未啟用。</p>' if imported else ''
     overview = f"""
     <header><h1>服務總覽</h1><a href="./">重新整理</a></header>{warning}
@@ -30,7 +30,7 @@ def page(nonce, chat, auth, count, residents, devices, parts, cleanup, note, imp
     <p class="line">訊息服務 <span>{chat}</span></p>
     <p class="line">MCP 端點 · {count} 戶 <span>{auth}</span></p>
     <a class="line" href="#settings">智慧家庭 <span>{state} ›</span></a></article>
-    <article><h2>待核准操作</h2>{pending}</article>"""
+    <article><h2>待人工處理</h2>{pending}</article>"""
     settings = parts.get("settings", "")
     backup = fold("加密副本", f"<p>{note}</p><p>移轉副本不派送訊息。</p>")
     screens = {
@@ -39,7 +39,7 @@ def page(nonce, chat, auth, count, residents, devices, parts, cleanup, note, imp
         "devices": '<h1>手機與 Mac</h1><article>'+devices+'</article>',
         "home": '<h1>智慧家庭</h1>'+parts.get("equipment", '<article><a href="#settings">前往設定查看連線 ›</a></article>'),
         "settings": f"""<h1>設定</h1><article>{settings}</article>
-            <article>{backup}{cleanup}</article><small>HA 商店安裝 · 0.8.0-dev.58</small>"""
+            <article>{backup}{cleanup}</article><small>HA 商店安裝 · 0.8.0-dev.59</small>"""
     }
     panels = "".join(f'<section id="{key}" tabindex="-1">{content}</section>'
                      for key, content in screens.items())

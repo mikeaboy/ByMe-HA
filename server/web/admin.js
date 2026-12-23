@@ -36,30 +36,37 @@ for (const form of document.querySelectorAll('.grants')) {
   const search = form.querySelector('input[type=search]');
   const groups = [...form.querySelectorAll('.group')];
   const resident = form.closest('.resident');
-  const units = [...form.querySelectorAll('.unit')];
-  const sections = [...groups, ...units];
+  const sections = groups;
+  const choices = [...form.querySelectorAll('.appliance input')];
+  function select(input, keys) {
+    input.checked = !!keys;
+    input.indeterminate = !!keys && keys !== input.dataset.keys;
+    input.value = keys || input.dataset.keys;
+    input.nextElementSibling.textContent = input.indeterminate ? '部分' : '';
+  }
+  function restore() {
+    for (const input of choices) select(input, input.dataset.initial);
+  }
+  restore();
   function members(box) {
     const selector = '.appliance:not([hidden]) input[name=' + box.dataset.all + ']';
     return [...box.closest('.group').querySelectorAll(selector)].filter(input => !input.disabled);
   }
   function syncAll() {
-    for (const unit of units) {
-      const rows = unit.querySelectorAll('.appliance:not([hidden])');
-      const selected = [...rows].filter(row => row.querySelector('input:checked')).length;
-      unit.querySelector('summary span').textContent = '已選 ' + selected + ' / ' + rows.length;
-    }
     for (const box of form.querySelectorAll('[data-all]')) {
       const inputs = members(box);
       const count = inputs.filter(input => input.checked).length;
       box.disabled = !inputs.length;
       box.checked = count > 0 && count === inputs.length;
-      box.indeterminate = count > 0 && count < inputs.length;
+      box.indeterminate = inputs.some(i => i.indeterminate) || (count > 0 && count < inputs.length);
     }
   }
   form.addEventListener('change', event => {
     const box = event.target;
     if (box.dataset.all) {
-      for (const input of members(box)) input.checked = box.checked;
+      for (const input of members(box)) select(input, box.checked ? input.dataset.keys : '');
+    } else if (box.dataset.keys) {
+      select(box, box.checked ? box.dataset.keys : '');
     }
     syncAll();
   });
@@ -70,19 +77,19 @@ for (const form of document.querySelectorAll('.grants')) {
     const option = form.querySelector('select').selectedOptions[0];
     if (!option?.dataset.modes) return;
     const modes = JSON.parse(option.dataset.modes);
-    const inputs = [...form.querySelectorAll('.appliance input')];
-    const selected = inputs.filter(input => modes[input.value]?.includes(input.name));
+    const matches = choices.map(input => input.dataset.keys.split(',').filter(k => modes[k]?.includes(input.name)));
+    const selected = matches.flat();
     const feedback = form.querySelector('.feedback');
-    if (!selected.length || selected.some(input => input.disabled)) {
+    if (!selected.length || choices.some((i,n) => i.disabled && matches[n].length)) {
       feedback.textContent = '範本設備目前無法套用，已保留原勾選。';
       return;
     }
     search.value = '';
-    for (const input of inputs) input.checked = !!modes[input.value]?.includes(input.name);
+    choices.forEach((input, n) => select(input, matches[n].join(',')));
     filter();
     for (const group of groups) group.open = !!group.querySelector('.appliance input:checked');
     const skipped = Object.values(modes).join('').length - selected.length;
-    feedback.textContent = '已勾選 ' + selected.length + ' 項權限，略過 ' + skipped + ' 項。請確認後儲存。';
+    feedback.textContent = '已套用範本，略過 ' + skipped + ' 項。請確認後儲存。';
   });
   syncAll();
   let before;
@@ -94,18 +101,12 @@ for (const form of document.querySelectorAll('.grants')) {
     for (const kind of form.querySelectorAll('.kind')) {
       const showAll = named(kind) || named(kind.closest('.area'));
       for (const row of kind.querySelectorAll('.appliance')) {
-        const unit = row.closest('.unit');
-        row.hidden = !showAll && !(unit && named(unit)) && !row.dataset.search.toLowerCase().includes(query);
+        row.hidden = !showAll && !row.dataset.search.toLowerCase().includes(query);
         if (!row.hidden) matches++;
       }
     }
-    units.forEach((unit, i) => {
-      unit.hidden = !unit.querySelector('.appliance:not([hidden])');
-      if (before) unit.open = query ? !unit.hidden && !named(unit) &&
-        !named(unit.closest('.kind')) && !named(unit.closest('.area')) : before[groups.length+i];
-    });
     groups.forEach((group, i) => {
-      const count = group.querySelectorAll('.unit:not([hidden]), .kind > .appliance:not([hidden])').length;
+      const count = group.querySelectorAll('.appliance:not([hidden])').length;
       group.hidden = !count;
       group.querySelector('summary span').textContent = '（'+count+'）';
       if (before) group.open = query ? count > 0 : before[i];
@@ -115,7 +116,7 @@ for (const form of document.querySelectorAll('.grants')) {
     form.querySelector('.empty').hidden = matches > 0;
   }
   search.addEventListener('input', filter);
-  form.addEventListener('reset', () => setTimeout(filter, 0));
+  form.addEventListener('reset', () => setTimeout(() => {restore();filter();}, 0));
   const key = location.pathname + ':grants:' + form.elements.room.value;
   form.addEventListener('submit', () => {
     try {

@@ -43,4 +43,4 @@ erDiagram
 
 ## 智慧家庭權限表
 
-啟用時由 [Home](../../server/home.py) 在 messages.sqlite 建立。ha_open 的 k 是來源及實體身分摘要，儲存逐戶授權時自動建立。ha_templates 儲存自訂名稱及勾選的實體摘要、權限模式，無獨立授權效力。ha_grants 以 (k, room) 識別一筆授權，binding 綁定住戶通道，mode 為 r、w 或 rw。刪除全域開放或私有通道、移除住戶或加入 chat_only 時以 SQLite 觸發器撤銷相應授權。ha_audit 保留最近 1000 筆操作摘要。設備快照及待核准請求僅存在記憶體。
+啟用時由 [Home](../../server/home.py) 在 messages.sqlite 建立。ha_open 的 k 是來源及實體身分摘要，儲存逐戶授權時自動建立。ha_templates 儲存自訂名稱及勾選的實體摘要、權限模式，無獨立授權效力。ha_grants 以 (k, room) 識別一筆授權，binding 綁定住戶通道，mode 為 r、w 或 rw，w 允許直接控制。整台裝置勾選以當下所屬實體集合儲存。刪除全域開放或私有通道、移除住戶或加入 chat_only 時以 SQLite 觸發器撤銷相應授權。ha_audit 保留最近 1000 筆操作摘要。設備快照及人工請求僅存在記憶體。
