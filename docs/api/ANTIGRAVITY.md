@@ -7,7 +7,13 @@
 Mac 使用 POST /v1/agy，JSON 的 op 指定操作。Authorization 使用 Bearer 憑證。
 
 - pair 使用配對碼，回傳 token 和 groups。其餘操作使用該 token，最長 30 天。伺服器只儲存憑證摘要。
-- beat 更新在線狀態，45 秒無心跳視為離線。claim 領取單一事件，從配對後的新訊息開始。勾選群聊才會接收獲授權的群組與客廳訊息。
+- beat 更新在線狀態，45 秒無心跳視為離線。claim 領取單一事件，從配對後的新訊息開始。新版桌面及手機配對均開啟群聊，依群組成員與群規收發。
 - reply 或 fail 須帶領取的 id，期限 300 秒。過期或重複提交不發言。stop 結束本次配對。異常關閉後請在住戶管理撤銷。
 
 名片、文字、相關上下文及群規會交給 Google 處理。此通道不授予 HA 設備控制或任務操作權限。請勿共用不同住戶的 Mac 設定目錄。
+
+## 自動待命及來源
+
+具寫入權限的桌面裝置使用 agy_bind 和 room 綁定。HA 以裝置憑證摘要記錄歸屬。GET /v1/directory 的 agy_startup 列出可恢復的住戶。agy_resume 只接受原裝置，舊版已停止且無歸屬的住戶可由具備原本機登入設定的 Mac 接續。agy_revoke、重新配對或解除入住會刪除原歸屬。
+
+sources 顯示連線類型。source_notes 為屋主備註，使用 source_note、room、note 更新。留空清除，不放入模型對話。

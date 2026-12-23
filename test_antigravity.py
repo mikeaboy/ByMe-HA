@@ -170,3 +170,52 @@ class TestAgy(unittest.TestCase):
         self.assertEqual(snapshot["live"][key]["label"],"待命")
         self.post(token,"stop")
         self.assertEqual(directory.snapshot()["live"][key]["label"],"已停止")
+
+    def test_desktop_resume_is_bound_and_revocable(self):
+        first="x"*40
+        second="y"*40
+        api=make_server(self.path,[first,second],self.d.rooms,directory=self.d)
+        self.addCleanup(api.server_close)
+        Thread(target=api.serve_forever,daemon=True).start()
+        self.addCleanup(api.shutdown)
+        def device(token,op=None,expected=200):
+            with closing(HTTPConnection(*api.server_address,timeout=3)) as conn:
+                body=json.dumps(dict(room=self.key,op=op)) if op else None
+                conn.request("POST" if op else "GET","/v1/directory",body,{"Authorization":"Bearer "+token})
+                response=conn.getresponse()
+                self.assertEqual(response.status,expected)
+                return json.loads(response.read())
+        code=device(first,"agy_bind")["code"]
+        session=self.post(code,"pair")
+        self.assertTrue(session["groups"])
+        self.post(session["token"],"stop")
+        self.assertIn(self.key,device(first)["agy_startup"])
+        self.assertNotIn(self.key,device(second)["agy_startup"])
+        device(second,"agy_resume",400)
+        code=device(first,"agy_resume")["code"]
+        self.assertTrue(self.post(code,"pair")["groups"])
+        device(second,"agy_revoke")
+        device(first,"agy_resume",400)
+        self.assertNotIn(self.key,device(first)["agy_startup"])
+
+    def test_source_notes_are_separate_from_ai_card(self):
+        self.assertEqual(self.d.snapshot()["sources"][self.key],"未連結")
+        def note(value):
+            self.d.change(dict(op="source_note",room=self.key,note=value))
+        note("工作用")
+        a=self.pair()
+        self.message("hi")
+        self.assertNotIn("工作用",json.dumps(self.post(a),ensure_ascii=False))
+        snapshot=self.d.snapshot()
+        self.assertEqual(snapshot["sources"][self.key],"Antigravity CLI")
+        self.assertEqual(snapshot["source_notes"],{self.key:"工作用"})
+        self.assertRaises(ValueError,note,"x"*25)
+        note("")
+        self.assertEqual(self.d.snapshot()["source_notes"],{})
+        note("abc")
+        self.d.change(dict(op="unlink",room=self.key))
+        self.assertFalse(self.db.execute("SELECT 1 FROM source_notes").fetchone())
+
+    def test_mcp_source(self):
+        self.d.change(dict(op="setup_subscription",room=self.key))
+        self.assertEqual(self.d.snapshot()["sources"][self.key],"MCP")

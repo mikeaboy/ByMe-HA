@@ -176,8 +176,13 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 devices.logout(token)
                 return self.respond(200,{"ok":True},session="" if browser else None)
             if self.path == "/v1/directory" and directory:
+                desktop=not browser and not readonly and directory.links
+                if desktop:
+                    from . import agy
+                    owner=agy.digest("byme-desktop:"+token)
                 if self.command == "GET":
                     snapshot=directory.snapshot()
+                    if desktop:snapshot["agy_startup"]=agy.startup(path,owner)
                     snapshot.update(readonly=readonly,push_enabled=pushed)
                     if readonly:snapshot["pending"]=[]
                     if persistent:snapshot["this_device"]=devices.own_pairing(token)
@@ -189,7 +194,11 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 try:
                     if readonly and (not isinstance(body,dict) or body.get("op") not in ("tasks","activity")):
                         return self.respond(403,{"error":"此裝置僅供閱覽"})
-                    result=directory.change(body)
+                    if isinstance(body,dict) and body.get("op") in ("agy_bind","agy_resume"):
+                        if not desktop:return self.respond(403,{})
+                        with directory.lock, closing(sqlite3.connect(path)) as db,db:
+                            result=agy.manage(db,body.get("room"),body["op"],owner=owner)
+                    else:result=directory.change(body)
                 except ValueError as exc:
                     return self.respond(400,{"error":str(exc) or "請檢查輸入內容。"})
                 return self.respond(200,result)

@@ -228,6 +228,12 @@ function activityLine(k,short=false){
  const when=!short&&a.at?at(a.at).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}):'';
  return [who,a.label,when,short?"":a.detail].filter(Boolean).join(' · ');
 }
+function sourcePrefix(k){
+ const source=directory.sources?.[k];
+ if(!source)return '';
+ const note=directory.source_notes?.[k];
+ return source+(note?' · '+note:'')+' · ';
+}
 function signal(){
  const live=head.querySelector('.live-status');
  if(live){
@@ -236,7 +242,7 @@ function signal(){
   live.hidden=!text;
  }
  const s=$('.signal');if(!s)return;
- s.textContent=healthy?'HA 已同步':'正在重連';s.classList.toggle('ok',healthy);
+ s.textContent=sourcePrefix(room)+(healthy?'HA 已同步':'正在重連');s.classList.add('truncate');s.classList.toggle('ok',healthy);
 }
 async function pull(){
  const gen=generation;
@@ -359,7 +365,7 @@ function item(k,last){
  const count=unread(k);
  const busy=['處理中','已讀取','等待讀取','派送中'].includes(directory.live?.[k]?.label);
  b.append(avatar(k),div('grow',div('flex',el('strong','truncate',name(k)),presence(k),el('time','',stamp)),
-   div('flex',el('small','grow truncate',(busy&&activityLine(k,true))||(last&&caption(last.body))||(directory.cards[k]?directory.cards[k].greeting||'尚無訊息':meta)),count?el('span','badge',String(count)):'')));
+   div('flex',el('small','grow truncate',sourcePrefix(k)+((busy&&activityLine(k,true))||(last&&caption(last.body))||(directory.cards[k]?directory.cards[k].greeting||'尚無訊息':meta))),count?el('span','badge',String(count)):'')));
  return b;
 }
 function empty(text,desc){return div('empty',icon('chat'),el('strong','',text),el('p','',desc))}
@@ -442,13 +448,11 @@ function noteCapability(d){
   button('返回',()=>center(),'soft'));
 }
 function agySetup(k){
- const groups=el('input');groups.type='checkbox';
  box('配對 Antigravity CLI',el('p','hint','只用於新住戶。配對後文字與名片將由你的電腦交給 Google 處理，會消耗帳號用量。請勿傳入機密。'),
-  el('label','flex',groups,'也加入已授權的群聊（含共用客廳）'),
-  el('p','hint','勾選後會傳送群組文字及群規，接話到群組上限。重新配對會立即停用舊連線。'),
+  el('p','hint','自動加入共用客廳和已授權群聊，會傳送群組文字及群規，接話到群組上限。重新配對會立即停用舊連線。'),
   button('產生三分鐘配對碼',async()=>{
    if(room!==k)return;
-   const {value}=await api('directory',{op:'agy_pair',room:k,groups:groups.checked});
+   const {value}=await api('directory',{op:'agy_pair',room:k,groups:true});
    if(room!==k||!sheet.open)return;
    const code=el('input');code.type='text';code.readOnly=true;code.value=value.code;
    code.onclick=()=>code.select();
@@ -638,6 +642,12 @@ function details(){
    }),'danger')));
   }
  }else if(card){
+  if(directory.sources?.[k])content.push(button('來源備註 · '+(directory.source_notes?.[k]||directory.sources[k]),()=>{
+   const note=field('例如 ChatGPT Dot、智慧體',24);
+   note.value=directory.source_notes?.[k]||'';
+   box('來源 · '+directory.sources[k],el('p','hint','僅供 ByMe 辨識，留空可清除備註。'),note,
+    button('儲存',async()=>{await change({op:'source_note',room:k,note:note.value});closeSheet()},'primary'));
+  },'soft'));
   if(directory.resident_center)content.push(button('住戶管理與通訊測試',()=>center(),'primary'));
   if(!directory.agy_rooms?.includes(k))content.push(button('設定訂閱',subscriptionHelp,'soft'));
   for(const [field,label] of [['greeting','招呼'],['appearance','外型'],['core','個性'],['voice','語氣'],['habit','習慣']]){

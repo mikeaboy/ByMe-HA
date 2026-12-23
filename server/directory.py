@@ -39,6 +39,10 @@ class Directory:
                 CREATE TABLE IF NOT EXISTS group_rules(room TEXT PRIMARY KEY, rules TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS circles(room TEXT PRIMARY KEY, name TEXT, members TEXT);
                 CREATE TABLE IF NOT EXISTS join_points(room TEXT,member TEXT,floor INTEGER,PRIMARY KEY(room,member));
+                CREATE TABLE IF NOT EXISTS source_notes(room TEXT PRIMARY KEY,note TEXT NOT NULL);
+                CREATE TRIGGER IF NOT EXISTS forget_source_note AFTER DELETE ON cards BEGIN
+                    DELETE FROM source_notes WHERE room=old.room;
+                END;
                 CREATE TABLE IF NOT EXISTS message_times(seq INTEGER PRIMARY KEY, at INTEGER);
                 CREATE TRIGGER IF NOT EXISTS message_clock AFTER INSERT ON messages BEGIN
                     INSERT OR REPLACE INTO message_times VALUES(new.seq,unixepoch());
@@ -84,7 +88,10 @@ class Directory:
                 info=agy.report(db,k)
                 if not info["groups"]:private_only.append(k)
                 live[k]=dict(label=info["work"] if info["online"] else info["connection"],at=info["at"])
-            return dict(agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+            linked={r[0] for r in db.execute("SELECT room FROM private_links")} if self.links else set()
+            sources={k:("Antigravity CLI" if k in cli else "MCP" if k in linked else "未連結") for k in cards}
+            notes={k:v for k,v in db.execute("SELECT room,note FROM source_notes") if k in cards}
+            return dict(sources=sources,source_notes=notes,agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def restrict(self,room,enabled):
         with self.lock,closing(sqlite3.connect(self.path)) as db,db:
@@ -135,6 +142,16 @@ class Directory:
                     return dict(info,test="請傳送私訊測試",capabilities={},hint="請在住戶管理配對或撤銷 Antigravity CLI。")
                 return resident_center.inspect(self,db,room,op=="resident_test",body if op=="resident_note" else None)
         with self.lock, closing(sqlite3.connect(self.path)) as db:
+            if op=="source_note":
+                key,note=body.get("room"),body.get("note")
+                if not isinstance(key,str) or not isinstance(note,str) or not db.execute(
+                        "SELECT 1 FROM cards WHERE room=?",(key,)).fetchone():raise ValueError()
+                note=note.strip()
+                if len(note)>24 or not note.isprintable():raise ValueError("來源備註限 24 個可見字元")
+                with db:
+                    if note:db.execute("INSERT OR REPLACE INTO source_notes VALUES(?,?)",(key,note))
+                    else:db.execute("DELETE FROM source_notes WHERE room=?",(key,))
+                return {"ok":True}
             if op in ("agy_pair","agy_revoke"):
                 if not self.links:raise ValueError("請啟用 HA 手機連線。")
                 with db:return agy.manage(db,body.get("room"),op,body.get("groups",False))

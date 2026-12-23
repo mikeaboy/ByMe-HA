@@ -17,6 +17,9 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS agy(
 
 def install(db):
     db.execute(SCHEMA)
+    db.execute("CREATE TABLE IF NOT EXISTS agy_desktops(room TEXT PRIMARY KEY, owner TEXT NOT NULL)")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_desktop AFTER DELETE ON agy
+                  BEGIN DELETE FROM agy_desktops WHERE room=old.room; END""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS forget_agy AFTER DELETE ON cards
                   BEGIN DELETE FROM agy WHERE room=old.room; END""")
 
@@ -25,7 +28,14 @@ def digest(key):
     return hashlib.sha256(key.encode()).hexdigest()
 
 
-def manage(db, room, op, groups=False):
+def startup(store,owner):
+    with closing(sqlite3.connect(store)) as db:
+        return {room:("resume" if current else "legacy") for room,current in db.execute(
+            """SELECT a.room,d.owner FROM agy a LEFT JOIN agy_desktops d USING(room)
+               WHERE d.owner=? OR (d.owner IS NULL AND a.status='已停止' AND a.paired=1)""",(owner,))}
+
+
+def manage(db, room, op, groups=False, owner=None):
     if not isinstance(room,str) or type(groups) is not bool:
         raise ValueError()
     db.execute("BEGIN IMMEDIATE")
@@ -33,6 +43,14 @@ def manage(db, room, op, groups=False):
         raise ValueError("請先建立住戶名片。")
     if db.execute("SELECT 1 FROM private_links WHERE room=?",(room,)).fetchone():
         raise ValueError("此戶已設定 MCP，請為 CLI 另建名片。")
+    if op in ("agy_bind","agy_resume"):
+        if not owner:raise ValueError("需要桌面裝置授權")
+        groups=True
+        if op=="agy_resume" and not db.execute("""SELECT 1 FROM agy a
+                LEFT JOIN agy_desktops d USING(room) WHERE a.room=? AND
+                (d.owner=? OR (d.owner IS NULL AND a.status='已停止' AND a.paired=1))""",
+                (room,owner)).fetchone():
+            raise ValueError("已撤銷或改由另一台裝置管理")
     db.execute("DELETE FROM group_turns WHERE member=?",(room,))
     db.execute("DELETE FROM turn_results WHERE member=?",(room,))
     db.execute("DELETE FROM agy WHERE room=?",(room,))
@@ -42,6 +60,8 @@ def manage(db, room, op, groups=False):
     now=time.time()
     db.execute("INSERT INTO agy VALUES(?,?,0,?,0,?,0,0,NULL,NULL,NULL,0,?,?)",
                (room,digest(code),now+180,int(groups),"等待配對",now))
+    if op in ("agy_bind","agy_resume"):
+        db.execute("INSERT INTO agy_desktops VALUES(?,?)",(room,owner))
     return {"code":code}
 
 
