@@ -217,6 +217,11 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                     rows = db.execute("SELECT * FROM messages WHERE seq>? AND "+visible+" ORDER BY seq LIMIT 100",
                                       (int(cursor),))
                     result = [dict(r) for r in rows]
+                    if directory and directory.links:
+                        for item in result:
+                            if item["id"].startswith("reply:group:"):
+                                author=db.execute("SELECT speaker FROM group_posts WHERE seq=?",(item["seq"],)).fetchone()
+                                if author and author[0]:item["speaker"]=author[0]
                     if directory and self.headers.get("X-ByMe-Client")=="mobile":
                         for item in result:
                             stamp=db.execute("SELECT at FROM message_times WHERE seq=?",(item["seq"],)).fetchone()

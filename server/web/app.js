@@ -159,7 +159,7 @@ async function saveRead(k){
  finally{if(gen===generation)writingReads.delete(k)}
 }
 const isGroup=k=>k.startsWith('group:'),names=()=>Object.keys(directory.rooms),people=()=>names().filter(k=>!isGroup(k));
-const name=k=>directory.rooms[k]||'已解除';
+const name=k=>k==='group:room'?'客廳':directory.rooms[k]||'已解除';
 const at=t=>t?new Date(t*1000):null;
 const clock=t=>t?at(t).toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit',hour12:false}):'';
 const date=t=>t?at(t).toLocaleDateString('zh-TW',{month:'numeric',day:'numeric'}):'';
@@ -740,6 +740,15 @@ function openRoom(k,restoring=false){
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&(e.ctrlKey||e.metaKey)){e.preventDefault();send.click()}};
  foot.replaceChildren(preview,div('composer',picker,attach,input,send));refreshFile();renderChat();
 }
+function chatMessage(m){
+ const speaker=m.id.startsWith('reply:group:')&&m.speaker;
+ if(!speaker)return messageContent(m.body);
+ const tail=m.body.startsWith(speaker)?m.body.slice(speaker.length):m.body;
+ const prefix=m.body.startsWith(speaker)&&tail.match(/^(（補回 #[0-9]+）)?：/);
+ const content=messageContent(prefix?(prefix[1]||'')+tail.slice(prefix[0].length):m.body);
+ content.prepend(el('strong','sender',speaker));
+ return content;
+}
 function renderChat(){
  const section=$('main section'),rows=messages.filter(m=>m.room===room);
  const end=rows.at(-1)?.seq||0;
@@ -752,7 +761,7 @@ function renderChat(){
  let day='';
  for(const m of rows){
   if(m.at&&date(m.at)!==day){day=date(m.at);section.append(div('day',day===today()?'今天':day))}
-  section.append(div('bubble'+(mine(m)?' mine':''),messageContent(m.body),el('time','',clock(m.at))));
+  section.append(div('bubble'+(mine(m)?' mine':''),chatMessage(m),el('time','',clock(m.at))));
  }
  if(bottom)main.scrollTop=main.scrollHeight;
 }

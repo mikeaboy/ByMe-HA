@@ -94,6 +94,16 @@ class TestAgy(unittest.TestCase):
         self.assertEqual(job["kind"],"group")
         self.assertIn("group",job["text"])
         self.assertTrue(self.post(a,"reply",id=job["id"],text="reply")["ok"])
+        api=make_server(self.path,["x"*40],self.d.rooms,directory=self.d)
+        self.addCleanup(api.server_close)
+        Thread(target=api.serve_forever,daemon=True).start()
+        self.addCleanup(api.shutdown)
+        with closing(HTTPConnection(*api.server_address,timeout=3)) as conn:
+            conn.request("GET","/v1/messages?after=0",headers={"Authorization":"Bearer "+"x"*40})
+            rows=json.loads(conn.getresponse().read())
+            self.assertEqual(rows[-1]["speaker"],"A")
+            self.assertEqual(rows[-1]["body"],"A：reply")
+            self.assertNotIn("speaker",rows[-2])
         self.assertEqual(self.db.execute("SELECT used FROM discussions").fetchone()[0],1)
         self.assertEqual(group_turns.ready_jobs(self.db),[])
 
