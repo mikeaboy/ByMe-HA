@@ -56,6 +56,7 @@ def report(db,room):
     now=time.time()
     connected=online(row,now)
     state="已連線" if connected else "已失效" if row["expires"]<=now else "離線" if row["paired"] else "等待配對"
+    if not connected and row["status"]=="已停止":state="已停止"
     work="回覆逾時" if row["event"] and row["deadline"]<=now else row["status"]
     return dict(agy=True,groups=bool(row["groups_enabled"]),online=connected,
                 connection=state,work=work,at=row["changed"],policy="僅文字聊天")

@@ -158,3 +158,15 @@ class TestAgy(unittest.TestCase):
         job=self.post(a)
         self.d.change(dict(op="group_remove",room=key,member=self.key))
         self.assertFalse(self.post(a,"reply",id=job["id"],text="stale")["ok"])
+
+    def test_ready_without_chat(self):
+        directory=self.d
+        key=self.key
+        code=directory.change(dict(op="agy_pair",room=key))["code"]
+        self.assertEqual(directory.snapshot()["live"][key]["label"],"等待配對")
+        token=self.post(code,"pair")["token"]
+        snapshot=directory.snapshot()
+        self.assertEqual(snapshot["presence"][key],"online")
+        self.assertEqual(snapshot["live"][key]["label"],"待命")
+        self.post(token,"stop")
+        self.assertEqual(directory.snapshot()["live"][key]["label"],"已停止")

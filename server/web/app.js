@@ -318,6 +318,8 @@ function residentState(k){
  if(isGroup(k))return '群組';
  if(!directory.cards[k])return '測試私聊';
  const state=directory.presence?.[k],label=directory.live?.[k]?.label||'';
+ if(state==='offline'&&directory.agy_rooms?.includes(k))
+  return ['等待配對','已失效','已停止','離線'].includes(label)?label:'離線';
  if(state!=='online')return state==='offline'?'異常':'邀請中';
  if(label==='處理中')return '工作中';
  if(label==='等待授權')return label;

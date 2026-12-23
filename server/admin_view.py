@@ -40,7 +40,7 @@ def page(nonce, chat, auth, count, residents, devices, parts, cleanup, note, imp
         "devices": '<h1>手機與 Mac</h1><article>'+devices+'</article>',
         "home": '<h1>智慧家庭</h1>'+parts.get("equipment", '<article><a href="#settings">前往設定查看連線 ›</a></article>'),
         "settings": f"""<h1>設定</h1><article>{settings}</article>
-            <article>{backup}{cleanup}</article><small>HA 商店安裝 · 0.8.0-dev.66</small>"""
+            <article>{backup}{cleanup}</article><small>HA 商店安裝 · 0.8.0-dev.67</small>"""
     }
     panels = "".join(f'<section id="{key}" tabindex="-1">{content}</section>'
                      for key, content in screens.items())
