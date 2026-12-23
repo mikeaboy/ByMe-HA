@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
-from . import activity, tasks
+from . import activity, tasks, agy
 
 
 MODES={"free":"自由聊天","discussion":"共同討論","individual":"各自回答"}
@@ -49,6 +49,7 @@ class Directory:
             """)
             db.execute(SCHEMA)
             tasks.install(db)
+            agy.install(db)
             for table in ("cards","circles"):
                 for key,name in db.execute("SELECT room,name FROM "+table+" WHERE room NOT IN (SELECT room FROM removed_rooms)"):
                     rooms[key]=name
@@ -77,7 +78,13 @@ class Directory:
             for k,state,updated in db.execute("SELECT room,state,updated FROM assignments WHERE state IN ('working','waiting') ORDER BY updated"):
                 if presence.get(k)=="online":
                     live[k]=dict(label="等待授權" if state=="waiting" else "處理中",at=updated)
-            return dict(resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+            cli=[r[0] for r in db.execute("SELECT room FROM agy") if r[0] in cards]
+            private_only=[]
+            for k in cli:
+                info=agy.report(db,k)
+                if not info["groups"]:private_only.append(k)
+                live[k]=dict(label=info["work"] if info["online"] else info["connection"],at=info["at"])
+            return dict(agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def restrict(self,room,enabled):
         with self.lock,closing(sqlite3.connect(self.path)) as db,db:
@@ -123,8 +130,16 @@ class Directory:
             if op=="resident_remind":
                 return resident_center.remind(self,room,body.get("event"))
             with self.lock, closing(sqlite3.connect(self.path)) as db:
+                if isinstance(room,str) and (info:=agy.report(db,room)):
+                    if op!="resident_check":raise ValueError("請直接傳送文字私訊測試 CLI。")
+                    return dict(info,test="請傳送私訊測試",capabilities={},hint="請在住戶管理配對或撤銷 Antigravity CLI。")
                 return resident_center.inspect(self,db,room,op=="resident_test",body if op=="resident_note" else None)
         with self.lock, closing(sqlite3.connect(self.path)) as db:
+            if op in ("agy_pair","agy_revoke"):
+                if not self.links:raise ValueError("請啟用 HA 手機連線。")
+                with db:return agy.manage(db,body.get("room"),op,body.get("groups",False))
+            if op in ("setup_subscription","task_create","task_approve") and isinstance(body.get("room"),str) and agy.report(db,body["room"]):
+                raise ValueError("此戶只使用 Antigravity CLI 文字聊天。")
             if op=="activity":return activity.history(self,body.get("room"))
             if op in ("setup_subscription","disconnect_subscription"):
                 if not self.links:raise ValueError("訂閱入口未啟用，請檢查 HA 版本和 mac_test_host。")

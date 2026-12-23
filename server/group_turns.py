@@ -12,6 +12,8 @@ from .directory import settings, SCHEMA
 
 
 def install(db):
+    from .agy import SCHEMA as CLI_SCHEMA
+    db.execute(CLI_SCHEMA)
     db.execute(SCHEMA)
     db.execute("CREATE TABLE IF NOT EXISTS peer_grants(seq INTEGER,member TEXT,PRIMARY KEY(seq,member))")
     db.executescript("""
@@ -60,7 +62,8 @@ def prune(db):
 def enqueue(db,room,seq,eligible):
     prune(db)
     db.execute("INSERT INTO group_posts VALUES(?,?)",(seq,"使用者"))
-    people=sorted(members(db,room)&eligible)
+    private_only={r[0] for r in db.execute("SELECT room FROM agy WHERE groups_enabled=0")}
+    people=sorted((members(db,room)&eligible)-private_only)
     fixed=db.execute("SELECT cap FROM group_limits WHERE room=?",(room,)).fetchone()
     cap=fixed[0] if fixed else len(people)*5
     mode=settings(db,room)
@@ -85,7 +88,8 @@ def enqueue(db,room,seq,eligible):
 def active_turn(db,key,mid):
     return db.execute("""SELECT t.room,t.seq,c.name,max(p.floor,coalesce(j.floor,0)),d.cap,d.used,d.participants
         FROM group_turns t JOIN (SELECT * FROM discussions UNION ALL SELECT * FROM previous_rounds) d USING(room,seq)
-        JOIN cards c ON c.room=t.member JOIN private_links p ON p.room=t.member
+        JOIN cards c ON c.room=t.member JOIN (SELECT room,floor FROM private_links UNION ALL
+            SELECT room,floor FROM agy WHERE paired=1 AND groups_enabled=1) p ON p.room=t.member
         LEFT JOIN join_points j ON j.room=t.room AND j.member=t.member
         WHERE t.event=? AND t.member=? AND t.seq>max(p.floor,coalesce(j.floor,0)) AND d.used<d.cap AND (t.deadline IS NULL OR (t.deadline>0 AND t.deadline+86400>?) OR t.deadline<?)""",(mid,key,time.time(),-time.time())).fetchone()
 
@@ -228,6 +232,18 @@ def advance(links,job):
                 if not db.execute("DELETE FROM group_turns WHERE event=?",(mid,)).rowcount:return
                 if db.execute("SELECT 1 FROM discussions WHERE room=? AND seq=?",(room,seq)).fetchone():
                     db.execute("INSERT OR REPLACE INTO turn_results VALUES(?,?,?,?,?)",(room,seq,key,status,time.time()))
+        if not link:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                cli=db.execute("SELECT floor FROM agy WHERE room=? AND groups_enabled=1 AND paired=1",(key,)).fetchone()
+                if cli and key in members(db,room) and seq>cli[0]:
+                    if deadline is None:
+                        db.execute("UPDATE group_turns SET deadline=? WHERE event=? AND deadline IS NULL",
+                                   (time.time()+GROUP_TIMEOUT_SECONDS,mid))
+                        return
+                    if not db.execute("SELECT 1 FROM group_turns WHERE event=? AND deadline<=?",(mid,time.time())).fetchone():
+                        return
+                    return done("CLI 回覆逾時")
         if not link or key not in members(db,room) or key not in links.directory.rooms:
             return done()
         with link.guard.deliveries.sending():

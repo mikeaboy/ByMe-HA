@@ -118,6 +118,9 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
             snap=directory.snapshot()
             if snap["cards"]: lines.append("<h2>任務權限</h2><p>改為僅聊天會取消待辦任務並停用主動通知。無法中止已啟動的外部操作。</p>")
             for room,card in snap["cards"].items():
+                if room in snap.get("agy_rooms",[]):
+                    lines.append("<p>"+escape(card["name"])+" · Antigravity CLI 僅文字聊天</p>")
+                    continue
                 locked=room in snap["chat_only"]
                 label = escape(card["name"]) + (" · 僅聊天" if locked else " · 可接任務")
                 action = ("allowwork-" if locked else "chatonly-") + room[7:]

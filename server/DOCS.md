@@ -1,5 +1,9 @@
 # ByMe Server · HA 商店測試版
 
+## Antigravity CLI 住戶
+
+更新至 dev.66 以上並重新整理手機。確認既有 ByMe HTTPS 代理允許 POST /v1/agy 並傳遞 Authorization，不需開放 HA 管理埠。使用 Mac 0.15.0 的 Antigravity.command [開始配對](https://github.com/mikeaboy/byme/blob/main/docs/guides/USER_GUIDE.md)。
+
 ## 初次啟動
 
 1. 在 Home Assistant 應用程式商店加入 https://github.com/mikeaboy/ByMe-HA ，選 ByMe Server 安裝並手動啟動。

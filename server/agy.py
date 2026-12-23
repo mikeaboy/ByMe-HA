@@ -1,0 +1,157 @@
+"""Text-only Antigravity workers. A credential can claim and answer only its own turns."""
+from contextlib import closing
+import hashlib
+import json
+import re
+import secrets
+import sqlite3
+import time
+
+from . import chat_content as media
+
+SCHEMA = """CREATE TABLE IF NOT EXISTS agy(
+ room TEXT PRIMARY KEY, digest TEXT UNIQUE, paired INTEGER, expires REAL,
+ seen REAL, groups_enabled INTEGER, floor INTEGER, cursor INTEGER,
+ event TEXT, target TEXT, seq INTEGER, deadline REAL, status TEXT, changed REAL)"""
+
+
+def install(db):
+    db.execute(SCHEMA)
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_agy AFTER DELETE ON cards
+                  BEGIN DELETE FROM agy WHERE room=old.room; END""")
+
+
+def digest(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def manage(db, room, op, groups=False):
+    if not isinstance(room,str) or type(groups) is not bool:
+        raise ValueError()
+    db.execute("BEGIN IMMEDIATE")
+    if not db.execute("SELECT 1 FROM cards WHERE room=?",(room,)).fetchone():
+        raise ValueError("請先建立住戶名片。")
+    if db.execute("SELECT 1 FROM private_links WHERE room=?",(room,)).fetchone():
+        raise ValueError("此戶已設定 MCP，請為 CLI 另建名片。")
+    db.execute("DELETE FROM group_turns WHERE member=?",(room,))
+    db.execute("DELETE FROM turn_results WHERE member=?",(room,))
+    db.execute("DELETE FROM agy WHERE room=?",(room,))
+    if op=="agy_revoke":
+        return {"ok":True}
+    code=secrets.token_urlsafe(24)
+    now=time.time()
+    db.execute("INSERT INTO agy VALUES(?,?,0,?,0,?,0,0,NULL,NULL,NULL,0,?,?)",
+               (room,digest(code),now+180,int(groups),"等待配對",now))
+    return {"code":code}
+
+
+def online(row,now):
+    return bool(row["paired"] and row["expires"]>now and row["seen"]>now-45)
+
+
+def report(db,room):
+    db.row_factory=sqlite3.Row
+    row=db.execute("SELECT * FROM agy WHERE room=?",(room,)).fetchone()
+    if not row:return None
+    now=time.time()
+    connected=online(row,now)
+    state="已連線" if connected else "已失效" if row["expires"]<=now else "離線" if row["paired"] else "等待配對"
+    work="回覆逾時" if row["event"] and row["deadline"]<=now else row["status"]
+    return dict(agy=True,groups=bool(row["groups_enabled"]),online=connected,
+                connection=state,work=work,at=row["changed"],policy="僅文字聊天")
+
+
+def presence(store):
+    with closing(sqlite3.connect(store)) as db:
+        db.row_factory=sqlite3.Row
+        now=time.time()
+        return {row["room"]:"online" if online(row,now) else "offline"
+                for row in db.execute("SELECT * FROM agy")}
+
+
+def finish(db,key,status,now):
+    db.execute("""UPDATE agy SET event=NULL,target=NULL,seq=NULL,deadline=0,
+                  status=?,changed=? WHERE room=?""",(status,now,key))
+
+
+def exchange(store,secret,body):
+    if not isinstance(body,dict) or not re.fullmatch(r"[A-Za-z0-9_-]{32,43}",secret):
+        raise PermissionError()
+    with closing(sqlite3.connect(store)) as db,db:
+        db.row_factory=sqlite3.Row
+        db.execute("BEGIN IMMEDIATE")
+        now=time.time()
+        row=db.execute("""SELECT a.*,c.data FROM agy a JOIN cards c USING(room)
+                          WHERE digest=? AND expires>?""",(digest(secret),now)).fetchone()
+        op=body.get("op")
+        if not row or (op=="pair")==bool(row["paired"]):raise PermissionError()
+        key=row["room"]
+        if op=="pair":
+            token=secrets.token_urlsafe(32)
+            floor=db.execute("SELECT coalesce(max(seq),0) FROM messages").fetchone()[0]
+            db.execute("""UPDATE agy SET digest=?,paired=1,floor=?,cursor=?,seen=?,expires=?,
+                          status='待命',changed=? WHERE room=?""",
+                       (digest(token),floor,floor,now,now+30*86400,now,key))
+            return dict(token=token,groups=bool(row["groups_enabled"]))
+        if op not in ("claim","beat","reply","fail","stop"):raise ValueError()
+        if op=="stop":
+            db.execute("DELETE FROM group_turns WHERE member=?",(key,))
+            finish(db,key,"已停止",now)
+            db.execute("UPDATE agy SET digest=NULL,seen=0,expires=0 WHERE room=?",(key,))
+            return {"ok":True}
+        db.execute("UPDATE agy SET seen=? WHERE room=?",(now,key))
+        if op=="beat":return {"ok":True}
+        from . import group_turns as turns
+        if op in ("reply","fail"):
+            mid=row["event"]
+            if not mid or mid!=body.get("id") or now>=row["deadline"]:return {"ok":False}
+            group=row["target"]!=key
+            if op=="fail":
+                if group:db.execute("DELETE FROM group_turns WHERE event=? AND member=?",(mid,key))
+                finish(db,key,"CLI 執行失敗",now)
+                return {"ok":True}
+            text=media.text_only(body.get("text"),5000)
+            if group:
+                try:
+                    ok=bool(row["groups_enabled"] and turns.publish(db,key,mid,text))
+                except turns.ReplyRequired:
+                    ok=False
+            else:
+                ok=bool(db.execute("SELECT 1 FROM messages WHERE room=? AND seq=?",(key,row["seq"])).fetchone())
+                if ok:db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?)",("reply:"+key+":"+mid,key,text))
+            finish(db,key,"已回覆" if ok else "回合已結束",now)
+            return {"ok":ok}
+
+        if row["event"]:
+            if row["deadline"]>now:return {}
+            finish(db,key,"回覆逾時",now)
+        item=db.execute("""SELECT m.seq,m.body FROM messages m JOIN message_times t USING(seq)
+            WHERE m.room=? AND m.seq>? AND t.at>? AND m.id NOT LIKE 'reply:%'
+            AND m.id NOT LIKE 'task:%' AND m.id NOT LIKE 'legacy:%' ORDER BY m.seq LIMIT 1""",
+            (key,row["cursor"],now-300)).fetchone()
+        card=json.loads(row["data"])
+        if item:
+            target,seq,mid=key,item["seq"],secrets.token_hex(16)
+            history=db.execute("""SELECT id,body FROM messages WHERE room=? AND seq>? AND seq<?
+                AND id NOT LIKE 'task:%' AND id NOT LIKE 'legacy:%' ORDER BY seq DESC LIMIT 6""",
+                (key,row["floor"],seq)).fetchall()
+            messages=[["住戶" if r[0].startswith("reply:") else "屋主",media.summary(r[1])[:1500]] for r in reversed(history)]
+            messages.append(["屋主",media.summary(item["body"])])
+            text=json.dumps(messages,ensure_ascii=False)
+            db.execute("UPDATE agy SET cursor=? WHERE room=?",(seq,key))
+        elif row["groups_enabled"]:
+            job=db.execute("""SELECT room,seq,event FROM group_turns WHERE member=? AND deadline>?
+                              AND event NOT IN (SELECT event FROM agy WHERE event IS NOT NULL)
+                              ORDER BY n LIMIT 1""",(key,now)).fetchone()
+            if not job:return {}
+            target,seq,mid=job
+            active=turns.active_turn(db,key,mid)
+            if not active or key not in turns.members(db,target):
+                db.execute("DELETE FROM group_turns WHERE event=?",(mid,))
+                return {}
+            text=media.split(turns.context(db,target,active[3],seq,card["name"],mid))[0]
+            db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(now+300,mid))
+        else:return {}
+        db.execute("""UPDATE agy SET event=?,target=?,seq=?,deadline=?,status='處理中',changed=? WHERE room=?""",
+                   (mid,target,seq,now+300,now,key))
+        return dict(id=mid,kind="direct" if target==key else "group",card=card,text=text)

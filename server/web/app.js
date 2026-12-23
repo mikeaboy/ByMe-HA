@@ -439,6 +439,22 @@ function noteCapability(d){
   cap,status,button('儲存屋主判定',()=>center('resident_note',null,{capability:cap.value,status:status.value,tested:d.tested}),'primary'),
   button('返回',()=>center(),'soft'));
 }
+function agySetup(k){
+ const groups=el('input');groups.type='checkbox';
+ box('配對 Antigravity CLI',el('p','hint','只用於新住戶。配對後文字與名片將由你的電腦交給 Google 處理，會消耗帳號用量。請勿傳入機密。'),
+  el('label','flex',groups,'也加入已授權的群聊（含共用客廳）'),
+  el('p','hint','勾選後會傳送群組文字及群規，接話到群組上限。重新配對會立即停用舊連線。'),
+  button('產生三分鐘配對碼',async()=>{
+   if(room!==k)return;
+   const {value}=await api('directory',{op:'agy_pair',room:k,groups:groups.checked});
+   if(room!==k||!sheet.open)return;
+   const code=el('input');code.type='text';code.readOnly=true;code.value=value.code;
+   code.onclick=()=>code.select();
+   setTimeout(()=>{code.value='已逾時'},180000);
+   box('在電腦完成配對',el('p','hint','啟動 byme_agy.py，依指示輸入以下網址與一次性配對碼。不要貼給 AI。'),
+    el('p','',location.origin),code,button('檢查連線',()=>center(),'primary'));
+  },'primary'),button('返回',()=>center(),'soft'));
+}
 async function center(op='resident_check',event,extra={}){
  const k=room,origin=pages[position];
  const {value:d}=await api('directory',{op,room:k,event,...extra});
@@ -446,10 +462,18 @@ async function center(op='resident_check',event,extra={}){
  if(d.notice){await center();toast(d.notice);return}
  const stamp=v=>v?new Date(typeof v==='number'?1000*v:v).toLocaleString('zh-TW',{hour12:false}):'尚無紀錄';
  const line=(title,value)=>div('check-line',el('span','',title),el('strong','',value));
+ if(d.agy)return box(name(k)+' · Antigravity CLI',
+  line('連線',d.connection),line('工作',d.work),line('群聊',d.groups?'已開啟':'未開啟'),
+  el('p','hint','傳送文字私訊即可測試。電腦和 CLI 需保持運作。'),
+  button('重新整理',()=>center(),'primary'),button('重新配對',()=>agySetup(k),'soft'),
+  button('撤銷 CLI',()=>confirmAction('撤銷 CLI？','現有配對和處理中的回覆將失效。',async()=>{
+    await change({op:'agy_revoke',room:k});closeSheet();
+  }),'danger'));
  const nodes=[el('small','hint','1 名片已建立　›　2 連線　›　3 通訊測試'),
   line('連線',d.connection),line('工作',d.work),line('住戶權限',d.policy),el('p','hint',d.hint),
   button(d.online?'管理訂閱':'2 / 3　設定訂閱',subscriptionHelp,'soft'),
   el('strong','','3 / 3　雙向通訊'),el('p','',d.test+(d.tested?' · '+stamp(d.tested):''))];
+ if(!d.can_note&&!d.online)nodes.splice(5,0,button('配對 Antigravity CLI',()=>agySetup(k),'soft'));
  if(d.online)nodes.push(button('傳送測試私訊',()=>confirmAction('傳送測試？','只傳一則測試私訊，可能消耗智慧體用量。',()=>center('resident_test')),'primary'));
  nodes.push(button('重新整理狀態',()=>center(),'soft'));
  if(d.reminder)nodes.push(button('手動提醒一次',()=>confirmAction('提醒住戶？','再次通知 '+stamp(d.sent)+' 的未讀私訊。接收端可能忽略重複事件，也可能再次喚醒。',()=>center('resident_remind',d.reminder)),'soft'));
@@ -613,7 +637,7 @@ function details(){
   }
  }else if(card){
   if(directory.resident_center)content.push(button('住戶管理與通訊測試',()=>center(),'primary'));
-  content.push(button('設定訂閱',subscriptionHelp,'soft'));
+  if(!directory.agy_rooms?.includes(k))content.push(button('設定訂閱',subscriptionHelp,'soft'));
   for(const [field,label] of [['greeting','招呼'],['appearance','外型'],['core','個性'],['voice','語氣'],['habit','習慣']]){
    if(card[field])content.push(el('p','caption',label),el('p','',card[field]));
   }
@@ -624,7 +648,7 @@ function details(){
  box(group?'群組資訊':'住戶名片',...content);
 }
 function groupNote(k){
- const n=(directory.groups[k]||[]).filter(id=>directory.presence?.[id]==='online').length;
+ const n=(directory.groups[k]||[]).filter(id=>directory.presence?.[id]==='online'&&!directory.agy_private?.includes(id)).length;
  const state=directory.live?.[k]||{};
  if(state.limit===0)return '已暫停 AI 回覆 · 點群名設定';
  return (modes[directory.modes?.[k]?.mode]||'群聊')+' · '+n+' 位線上 · '+(state.limit==null?'自動':'固定')+'上限 · 已回覆 '+(state.used??0)+' / '+(state.cap??state.limit??n*5);
@@ -647,7 +671,7 @@ function openRoom(k,restoring=false){
   const controls=div('flex');
   if(directory.cards[k]&&directory.resident_center)controls.append(button('住戶管理',()=>center(),'subscription-help'));
   if(directory.cards[k]&&directory.presence[k]!=='online'&&!directory.resident_center)controls.append(button('設定訂閱',subscriptionHelp,'subscription-help'));
-  else if(directory.cards[k]&&directory.presence[k]==='online'&&!directory.chat_only?.includes(k))controls.append(button('任務',()=>taskBoard(k),'subscription-help'));
+  else if(directory.cards[k]&&!directory.agy_rooms?.includes(k)&&directory.presence[k]==='online'&&!directory.chat_only?.includes(k))controls.append(button('任務',()=>taskBoard(k),'subscription-help'));
   controls.append(button('活動紀錄',journal,'subscription-help'));
   head.append(controls);
  }

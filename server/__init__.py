@@ -123,6 +123,16 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                     return self.respond(401,{})
                 token=auth[0][7:]
             kind=device_type(self.headers.get("User-Agent",""),browser)
+            if self.command=="POST" and self.path=="/v1/agy" and directory and directory.links:
+                from .agy import exchange
+                size=int(self.headers["Content-Length"])
+                if not 0<size<=65536 or browser or self.headers.get("Origin"):
+                    return self.respond(400,{})
+                try:
+                    result=exchange(path,token,json.loads(self.rfile.read(size)))
+                except PermissionError:
+                    return self.respond(401,{})
+                return self.respond(200,result)
             if persistent and self.command == "POST" and self.path == "/v1/pair":
                 if tunnel_host:
                     size = int(self.headers["Content-Length"])

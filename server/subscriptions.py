@@ -170,7 +170,8 @@ class Subscriptions:
             return self._presence()
 
     def _presence(self):
-        states={}
+        from .agy import presence
+        states=presence(self.store)
         for room,link in list(self.links.items()):
             if room not in self.directory.rooms or link.guard.stopped:
                 continue

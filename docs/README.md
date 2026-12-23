@@ -1,5 +1,7 @@
 # ByMe Server 文件
 
+[Antigravity CLI 配對與通訊](api/ANTIGRAVITY.md)
+
 | 工作 | 文件 | 驗證出口 |
 | --- | --- | --- |
 | 建立測試環境 | [商店入口](../server/DOCS.md) → [網路部署](operations/DEPLOYMENT.md) | 可用獨立裝置配對 |
