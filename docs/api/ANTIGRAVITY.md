@@ -9,7 +9,7 @@ dev.72 起，agy_bind 與 agy_resume 接受 provider（agy 或 claude），省�
 Mac 使用 POST /v1/agy，JSON 的 op 指定操作。Authorization 使用 Bearer 憑證。
 
 - pair 使用配對碼，回傳 token 和 groups。其餘操作使用該 token，最長 30 天。伺服器只儲存憑證摘要。
-- beat 更新在線狀態，45 秒無心跳視為離線。claim 領取單一事件，從配對後的新訊息開始。新版桌面及手機配對均開啟群聊，依群組成員與群規收發。
+- beat 更新在線狀態，20 秒無心跳視為離線。claim 領取單一事件，從配對後的新訊息開始。新版桌面及手機配對均開啟群聊，依群組成員與群規收發。
 - reply 或 fail 須帶領取的 id，期限 300 秒。過期或重複提交不發言。stop 結束本次配對。異常關閉後請在住戶管理撤銷。
 
 Mac 0.18.0 的 claim 帶 attachments=true。回傳的 attachment 沿用 ByMe 附件編碼，限當則私訊或該群組當輪最新附件。歷史私訊只傳摘要。

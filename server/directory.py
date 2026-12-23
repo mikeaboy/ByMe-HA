@@ -87,7 +87,9 @@ class Directory:
             for k in cli:
                 info=agy.report(db,k)
                 if not info["groups"]:private_only.append(k)
-                live[k]=dict(label=info["work"] if info["online"] else info["connection"],at=info["at"])
+                presence[k]="online" if info["online"] else "offline"
+                live[k]=dict(label=info["work"],connection=info["connection"],
+                             at=info["at"] if info["online"] else info["last_seen"] or info["at"])
             linked={r[0] for r in db.execute("SELECT room FROM private_links")} if self.links else set()
             providers={k:agy.provider_for(db,k) for k in cli}
             sources={k:(agy.PROVIDERS[providers[k]] if k in cli else "MCP" if k in linked else "未連結") for k in cards}

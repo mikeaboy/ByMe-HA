@@ -235,6 +235,13 @@ function sourcePrefix(k){
  return source+(note?' · '+note:'')+' · ';
 }
 function signal(){
+ const connection=sheet.querySelector('.cli-connection');
+ if(connection&&room){
+  const info=directory.live?.[room];
+  const online=directory.presence?.[room]==='online';
+  connection.textContent=healthy?(info?.connection||(online?'已連線':residentState(room))):'重連中';
+  sheet.querySelector('.cli-work').textContent=healthy&&online?(info?.label||residentState(room)):residentState(room);
+ }
  const live=head.querySelector('.live-status');
  if(live){
   const text=activityLine(room);
@@ -282,7 +289,7 @@ async function sync(force=false){
  if(!connected)return;
  while(inflight){await inflight;if(!force||!connected)return}
  const gen=generation;
- const job=pull().catch(e=>{if(gen===generation){healthy=false;signal();if(force&&connected)problem(e.message)}});
+ const job=pull().catch(e=>{if(gen===generation){const stale=healthy;healthy=false;signal();if(stale&&connected){if(!room)renderList();else if(directory.cards[room])head.querySelector('.presence')?.replaceWith(presence(room))}if(force&&connected)problem(e.message)}});
  inflight=job;await job;if(inflight===job)inflight=null;
 }
 async function change(body){
@@ -323,6 +330,7 @@ function go(next,remember=false,restoring=false){
 function residentState(k){
  if(isGroup(k))return '群組';
  if(!directory.cards[k])return '測試私聊';
+ if(!healthy)return '重連中';
  const state=directory.presence?.[k],label=directory.live?.[k]?.label||'';
  if(state==='offline'&&directory.agy_rooms?.includes(k))
   return ['等待配對','已失效','已停止','離線'].includes(label)?label:'離線';
@@ -468,9 +476,9 @@ async function center(op='resident_check',event,extra={}){
  if(k!==room||pages[position]!==origin)return;
  if(d.notice){await center();toast(d.notice);return}
  const stamp=v=>v?new Date(typeof v==='number'?1000*v:v).toLocaleString('zh-TW',{hour12:false}):'尚無紀錄';
- const line=(title,value)=>div('check-line',el('span','',title),el('strong','',value));
+ const line=(title,value,cls='')=>div('check-line',el('span','',title),el('strong',cls,value));
  if(d.agy)return box(name(k)+' · '+(d.provider==='claude'?'Claude Code':'Antigravity CLI'),
-  line('連線',d.connection),line('工作',d.work),line('群聊',d.groups?'已開啟':'未開啟'),
+  line('連線',d.connection,'cli-connection'),line('工作',d.work,'cli-work'),line('群聊',d.groups?'已開啟':'未開啟'),
   el('p','hint','可傳送文字、圖片或文件測試。電腦和 CLI 需保持運作。'),
   button('重新整理',()=>center(),'primary'),d.provider==='claude'?el('p','hint','請在原 Mac 的住戶管理登入 Claude 或更改模型。'):button('重新配對',()=>agySetup(k),'soft'),
   button('撤銷 CLI',()=>confirmAction('撤銷 CLI？','現有配對和處理中的回覆將失效。',async()=>{
@@ -833,7 +841,7 @@ function fitKeyboard(){
 window.visualViewport?.addEventListener('resize',fitKeyboard);
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
 restore();
-setInterval(()=>{if(!document.hidden&&(!streamReady||Date.now()-lastPull>15000))sync()},4000);
+setInterval(()=>{if(!document.hidden&&(!streamReady||Date.now()-lastPull>(directory.agy_rooms?.some(k=>directory.presence?.[k]==='online')?3500:15000)))sync()},4000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){startStream();sync()}else stopStream()});
 navigator.serviceWorker?.addEventListener('message',()=>sync(true));
 

@@ -78,8 +78,10 @@ def manage(db, room, op, groups=False, owner=None, provider="agy"):
     return {"code":code}
 
 
+HEARTBEAT_TIMEOUT = 20
+
 def online(row,now):
-    return bool(row["paired"] and row["expires"]>now and row["seen"]>now-45)
+    return bool(row["paired"] and row["expires"]>now and now-HEARTBEAT_TIMEOUT < row["seen"] <= now)
 
 
 def report(db,room):
@@ -92,7 +94,7 @@ def report(db,room):
     if not connected and row["status"]=="已停止":state="已停止"
     work="回覆逾時" if row["event"] and row["deadline"]<=now else row["status"]
     return dict(agy=True,provider=provider_for(db,room),groups=bool(row["groups_enabled"]),online=connected,
-                connection=state,work=work,at=row["changed"],policy="聊天與附件閱讀")
+                connection=state,work=work if connected else state,last_seen=row["seen"] or None,at=row["changed"],policy="聊天與附件閱讀")
 
 
 def presence(store):

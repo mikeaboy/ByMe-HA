@@ -301,3 +301,26 @@ class TestAgy(unittest.TestCase):
             agy.install(db)
             agy.install(db)
             self.assertEqual(agy.provider_for(db,"old"),"agy")
+
+    def test_abrupt_exit_no_stop_or_more_messages(self):
+        token=self.pair()
+        self.post(token,"beat")
+        seen=self.db.execute("SELECT seen FROM agy WHERE room=?",(self.key,)).fetchone()[0]
+        def status():
+            return self.d.change(dict(op="resident_check",room=self.key))
+        with patch("time.time",return_value=seen+60):
+            info=status()
+            self.assertFalse(info["online"])
+            self.assertEqual(info["work"],"離線")
+        with patch("time.time",return_value=seen+20):
+            snap=self.d.snapshot()
+            self.assertEqual(snap["presence"][self.key],"offline")
+            self.assertEqual(snap["live"][self.key]["label"],"離線")
+            self.assertEqual(snap["live"][self.key]["at"],seen)
+            self.assertEqual(status()["last_seen"],seen)
+            self.post(token,"beat")
+            self.assertEqual(status()["work"],"待命")
+        with patch("time.time",return_value=seen+21):
+            self.post(token,"stop")
+            self.assertEqual(status()["work"],"已停止")
+            self.assertEqual(status()["connection"],"已停止")
