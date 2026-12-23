@@ -352,3 +352,115 @@ class TestAgy(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM messages WHERE room=?",(self.key,)).fetchone()[0],1)
         self.post(token,"stop")
         self.assertEqual(send(self.key,str(uuid4())),409)
+
+    def test_intro_isolated_one_shot_until_confirmed(self):
+        for source in ("claude","agy"):
+            ticket=self.d.change(dict(op="invite"))["ticket"]
+            def step(op,owner="mac",**kw):
+                return self.d.change(dict(op=op,ticket=ticket,**kw),owner=owner)
+            slot=step("intro_start",source=source)["slot"]
+            self.assertNotIn(slot,self.d.snapshot()["rooms"])
+            self.assertNotIn(slot,self.d.snapshot()["groups"]["group:room"])
+            self.assertRaises(ValueError,step,"intro_ask",None)
+            first=step("intro_ask")
+            self.assertIn("skills",first["prompt"])
+            self.assertNotIn("greeting",first["prompt"])
+            self.assertNotIn("prompt",step("intro_ask"))
+            self.assertRaises(ValueError,step,"intro_again","other")
+            second=step("intro_again")
+            self.assertRaises(ValueError,step,"intro_save",event=first["event"],answer="old")
+            card=dict(name="A",icon="🐱",core="冷靜",skills="程式",appearance="黑貓")
+            result=step("intro_save",event=second["event"],answer=json.dumps(dict(card,admin=True)))
+            self.assertEqual(result["card"],card)
+            self.assertRaises(ValueError,step,"admit",card=dict(card,ticket=ticket))
+            card.update(name=source,ticket=ticket)
+            self.assertRaises(ValueError,step,"admit","other",card=card)
+            result=step("admit",card=card)
+            self.assertEqual(result["room"],slot)
+            self.post(result["code"],"pair")
+            snap=self.d.snapshot()
+            self.assertEqual(snap["cli_providers"][slot],source)
+            self.assertEqual(snap["cards"][slot]["skills"],"程式")
+            self.assertIn(slot,snap["groups"]["group:room"])
+            self.assertRaises(ValueError,step,"intro_ask")
+
+    def test_intro_mcp_once_or_cancel(self):
+        from server import onboarding
+        for cancel in (True,False):
+            ticket=self.d.change(dict(op="invite"))["ticket"]
+            def step(op,**kw):return self.d.change(dict(op=op,ticket=ticket,**kw))
+            with patch("threading.Thread.start"):
+                start=step("intro_start",source="mcp")
+            key=start["slot"]
+            link=self.links.links[key]
+            self.assertNotIn(key,self.d.rooms)
+            self.assertEqual(step("intro_status")["state"],"setup")
+            with patch("server.mcp.send") as send:
+                onboarding.deliver(self.links,key,link)
+                onboarding.deliver(self.links,key,link)
+                self.assertEqual(send.call_count,1)
+                mid=send.call_args.kwargs["room_id"]
+            card=dict(name="C",icon="🌱",core="細心",skills="設計",appearance="樹")
+            with closing(sqlite3.connect(link.path)) as src,src:
+                src.execute("INSERT INTO msg VALUES(?,?,?)",(mid,"intro",json.dumps(card)))
+            self.assertEqual(step("intro_status")["card"],card)
+            if cancel:
+                step("cancel")
+                self.assertNotIn(key,self.links.links)
+                self.assertFalse(link.path.exists())
+            else:
+                self.assertEqual(step("admit",card=dict(card,ticket=ticket))["room"],key)
+                self.assertEqual(self.d.snapshot()["sources"][key],"MCP")
+
+    def test_intro_mcp_transport_and_reply_do_not_enter_chat(self):
+        from server import onboarding,mcp
+        ticket=self.d.change(dict(op="invite"))["ticket"]
+        with patch("threading.Thread.start"):
+            slot=self.d.change(dict(op="intro_start",ticket=ticket,source="mcp"))["slot"]
+        link=self.links.links[slot]
+        calls=[]
+        def transport(url,body,headers):
+            calls.append(json.loads(body)["data"]["id"])
+            return 202,b""
+        probe=mcp.Probe(link.path,transport,link.archive)
+        self.addCleanup(probe.db.close)
+        with probe.db:
+            probe.db.execute("INSERT INTO subs VALUES(?,?,?,?)",("https://example.openai.com/test","test",b"x"*32,time.time()+300))
+        from dataclasses import replace
+        onboarding.deliver(self.links,slot,replace(link,transport=transport))
+        mid,=calls
+        def tool(name,**arguments):
+            return probe.rpc("tools/call",dict(name=name,arguments=arguments))
+        probe.guard=link.guard
+        probe.guard.inviting=True
+        self.assertTrue(tool("notify_user",text="test")["isError"])
+        self.assertIn("skills",str(tool("read_message",id=mid)))
+        card=dict(name="新住戶",icon="🌱",core="細心",skills="設計",appearance="樹")
+        self.assertFalse(tool("send_message",reply_to=mid,text=json.dumps(card)).get("isError"))
+        self.assertEqual(self.d.change(dict(op="intro_status",ticket=ticket))["card"],card)
+        self.assertFalse(probe.db.execute("SELECT 1 FROM inbox").fetchone())
+
+    def test_intro_http_owner_and_expiry(self):
+        token="x"*40
+        api=make_server(self.path,[token],self.d.rooms,directory=self.d)
+        self.addCleanup(api.server_close)
+        Thread(target=api.serve_forever,daemon=True).start()
+        self.addCleanup(api.shutdown)
+        def post(op,**kw):
+            with closing(HTTPConnection(*api.server_address,timeout=3)) as conn:
+                conn.request("POST","/v1/directory",json.dumps(dict(op=op,**kw)),{"Authorization":"Bearer "+token})
+                r=conn.getresponse()
+                self.assertEqual(r.status,200)
+                return json.loads(r.read())
+        t=post("invite")["ticket"]
+        slot=post("intro_start",ticket=t,source="claude")["slot"]
+        event=post("intro_ask",ticket=t)["event"]
+        self.assertEqual(post("intro_save",ticket=t,event=event,answer="invalid")["state"],"failed")
+        result=post("admit",ticket=t,card=dict(ticket=t,name="C",icon="🐈"))
+        self.assertEqual(result["room"],slot)
+        self.assertIn(slot,agy.startup(self.path,agy.digest("byme-desktop:"+token)))
+        t=post("invite")["ticket"]
+        post("intro_start",ticket=t,source="agy")
+        with patch("time.time",return_value=time.time()+86401):
+            self.assertRaises(ValueError,self.d.change,dict(op="intro_status",ticket=t))
+            self.assertNotIn(t,[x["ticket"] for x in self.d.snapshot()["pending"]])

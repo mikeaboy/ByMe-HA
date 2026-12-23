@@ -48,7 +48,7 @@ def provider_for(db,room):
 def manage(db, room, op, groups=False, owner=None, provider="agy"):
     if not isinstance(room,str) or type(groups) is not bool:
         raise ValueError()
-    db.execute("BEGIN IMMEDIATE")
+    if not db.in_transaction:db.execute("BEGIN IMMEDIATE")
     if not db.execute("SELECT 1 FROM cards WHERE room=?",(room,)).fetchone():
         raise ValueError("請先建立住戶名片。")
     if db.execute("SELECT 1 FROM private_links WHERE room=?",(room,)).fetchone():

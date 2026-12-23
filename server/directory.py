@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
-from . import activity, tasks, agy
+from . import activity, tasks, agy, onboarding
 
 
 MODES={"free":"自由聊天","discussion":"共同討論","individual":"各自回答"}
@@ -52,6 +52,7 @@ class Directory:
                 END;
             """)
             db.execute(SCHEMA)
+            db.execute(onboarding.SCHEMA)
             tasks.install(db)
             agy.install(db)
             for table in ("cards","circles"):
@@ -70,8 +71,7 @@ class Directory:
                     for k,ids in db.execute("SELECT room,members FROM circles") if k in rooms}
             if "group:room" in rooms:
                 groups["group:room"]=[k for k in rooms if k.startswith("direct:")]
-            pending=[dict(ticket=t,expires=e) for t,e in db.execute(
-                "SELECT ticket,expires FROM invitations_mobile WHERE expires>? ORDER BY expires DESC",(time.time(),))]
+            pending=onboarding.pending(db)
             presence={room:"inviting" for room in cards}
             live={}
             if self.links:
@@ -94,7 +94,7 @@ class Directory:
             providers={k:agy.provider_for(db,k) for k in cli}
             sources={k:(agy.PROVIDERS[providers[k]] if k in cli else "MCP" if k in linked else "未連結") for k in cards}
             notes={k:v for k,v in db.execute("SELECT room,note FROM source_notes") if k in cards}
-            return dict(cli_providers=providers,sources=sources,source_notes=notes,agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+            return dict(identity_invites=bool(self.links),cli_providers=providers,sources=sources,source_notes=notes,agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def restrict(self,room,enabled):
         with self.lock,closing(sqlite3.connect(self.path)) as db,db:
@@ -130,7 +130,7 @@ class Directory:
         changes=[label+("開啟" if data[k] else "關閉") for k,label in OPTIONS.items() if old[k]!=data[k]]
         self.group_notice(db,room,"屋主設定"+ "、".join([MODES[data["mode"]]]+changes))
 
-    def change(self, body):
+    def change(self, body, owner=None):
         if not isinstance(body,dict):
             raise ValueError()
         op=body.get("op")
@@ -145,6 +145,11 @@ class Directory:
                     return dict(info,test="請傳送私訊測試",capabilities={},hint="請在住戶管理配對或撤銷 CLI。")
                 return resident_center.inspect(self,db,room,op=="resident_test",body if op=="resident_note" else None)
         with self.lock, closing(sqlite3.connect(self.path)) as db:
+            if isinstance(op,str) and op.startswith("intro_"):
+                return onboarding.handle(self,db,body,owner)
+            if op=="cancel" and isinstance(body.get("ticket"),str) and self.links:
+                staged=db.execute("SELECT room FROM onboarding WHERE ticket=? AND source='mcp'",(body["ticket"],)).fetchone()
+                if staged:self.links.disconnect(staged[0])
             if op=="source_note":
                 key,note=body.get("room"),body.get("note")
                 if not isinstance(key,str) or not isinstance(note,str) or not db.execute(
@@ -175,6 +180,7 @@ class Directory:
             db.execute("BEGIN IMMEDIATE")
             now=int(time.time())
             db.execute("DELETE FROM invitations_mobile WHERE expires<=?",(now,))
+            db.execute("DELETE FROM onboarding WHERE ticket NOT IN (SELECT ticket FROM invitations_mobile) AND source!='mcp'")
             ticket=body.get("ticket")
             if op in ("tasks","task_create","task_cancel","task_approve"):
                 room=body.get("room")
@@ -234,19 +240,30 @@ class Directory:
             elif op in ("cancel","admit"):
                 if not isinstance(ticket,str) or not db.execute("DELETE FROM invitations_mobile WHERE ticket=?",(ticket,)).rowcount:
                     raise ValueError("邀請已取消、已使用或已到期。")
+                staged=db.execute("SELECT room,source,owner FROM onboarding WHERE ticket=?",(ticket,)).fetchone()
+                db.execute("DELETE FROM onboarding WHERE ticket=?",(ticket,))
                 result={"ok":True}
                 if op=="admit":
                     data=body.get("card")
                     if not isinstance(data,dict) or data.get("ticket")!=ticket:
                         raise ValueError("入住卡的 ticket 與選定邀請不符。")
                     card={k:clean(data.get(k,""),limit,k not in ("name","icon"))
-                          for k,limit in dict(name=16,icon=12,appearance=54,core=42,voice=36,habit=50,motion=2,greeting=36).items()}
+                          for k,limit in dict(name=16,icon=12,skills=60,appearance=54,core=42,voice=36,habit=50,motion=2,greeting=36).items()}
                     if card["motion"] not in ("","安靜","探索"):
                         raise ValueError("動作請使用安靜或探索。")
-                    room="direct:"+secrets.token_hex(12)
+                    room=staged[0] if staged else "direct:"+secrets.token_hex(12)
                     self.check_name(card["name"])
                     db.execute("INSERT INTO cards VALUES(?,?,?)",(room,card["name"],json.dumps(card)))
                     result={"room":room,"name":card["name"]}
+                    if staged:
+                        source=staged[1]
+                        if source=="mcp":
+                            if not db.execute("SELECT 1 FROM private_links WHERE room=?",(room,)).fetchone():
+                                raise ValueError("請先設定 MCP 通道")
+                            db.execute("UPDATE private_links SET floor=(SELECT coalesce(max(seq),0) FROM messages) WHERE room=? AND floor IS NOT NULL",(room,))
+                        else:
+                            if not owner or owner!=staged[2]:raise ValueError("請在原 Mac 完成登入及確認")
+                            result.update(agy.manage(db,room,"agy_bind",owner=owner,provider=source),provider=source)
             elif op in ("group_add","group_remove"):
                 room,member=body.get("room"),body.get("member")
                 if (not isinstance(room,str) or room not in self.rooms or room=="group:room"

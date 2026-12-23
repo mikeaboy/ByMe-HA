@@ -27,3 +27,11 @@ sources 顯示連線類型。source_notes 為屋主備註，使用 source_note�
 ## 私訊與群組狀態（dev.74）
 
 住戶未連線時，POST /v1/messages 新私訊回傳 HTTP 409，不寫入待送佇列。相同 ID 及內容的成功請求仍可查回原結果。群組照常收訊。群聊上下文的 member_status 僅列本群住戶名稱與讀取時連線狀態，與發送當下的 subscribed_at_send 分開。
+
+## 先選來源的邀請（dev.75）
+
+POST /v1/directory 先 invite，再用 ticket 與 source（agy、claude、mcp）呼叫 intro_start。有效期限為原邀請的 24 小時。onboarding 保存暫用房間、來源、裝置摘要、事件、開始時間和預覽資料，確認前不建立 cards 或正式聊天。既有手動 admit 仍可用。
+
+- CLI 使用原 Mac 的 intro_ask 領一次 prompt 及 event。intro_save 傳回同一 event 與 answer。admit 於同一交易建立名片及綁定，配對碼只提供給確認的桌面。手機選擇 CLI 後在 Mac 接續。
+- MCP 等待有效訂閱後投遞一次 identity 事件，使用 read_message、send_message。身份回答不寫入聊天。未入住前不提供 HA 控制。
+- intro_status 僅讀取狀態。五分鐘未取得名片可改手動填寫，intro_again 僅供明確重問。cancel 撤銷暫存連線。名片新增 skills（60 字），來源及權限不採用 AI 回傳值。

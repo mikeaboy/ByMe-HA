@@ -198,7 +198,7 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                         if not desktop:return self.respond(403,{})
                         with directory.lock, closing(sqlite3.connect(path)) as db,db:
                             result=agy.manage(db,body.get("room"),body["op"],owner=owner,provider=body.get("provider","agy"))
-                    else:result=directory.change(body)
+                    else:result=directory.change(body,owner=owner if desktop else None)
                 except ValueError as exc:
                     return self.respond(400,{"error":str(exc) or "請檢查輸入內容。"})
                 return self.respond(200,result)

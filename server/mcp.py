@@ -311,6 +311,11 @@ class Probe:
                   "destructiveHint":False,"idempotentHint":True,"openWorldHint":False})]}
         if method=="tools/call":
             a=p["arguments"]
+            if getattr(getattr(self,"guard",None),"inviting",False):
+                ref=a.get("id") if p["name"]=="read_message" else a.get("reply_to")
+                if p["name"] not in ("read_message","send_message") or not isinstance(ref,str) or not q(
+                        "SELECT 1 FROM kinds WHERE id=? AND kind='identity'",(ref,)).fetchone():
+                    return dict(isError=True,content=[dict(type="text",text="尚未確認入住，僅能讀取和回覆身份詢問。")])
             if self.private and getattr(self, "home", None) and p["name"] in (
                     "ha_list_entities", "ha_get_state", "ha_request_light", "ha_request_control"):
                 try:
@@ -429,7 +434,7 @@ class Probe:
                             q("UPDATE msg SET code='' WHERE id=?",(mid,))
                         if row[2]=="chat":
                             q("INSERT INTO saved.direct VALUES(?,?,?,?,0)",(mid,"in",time.time(),reply))
-                        if row[2]!="echo" and not shared:
+                        if row[2] not in ("echo","identity") and not shared:
                             q("INSERT INTO inbox VALUES(?,?,?)",(mid,row[2],reply))
                         if attachment:self.log("file_sent" if media.named(media.split(attachment)[1]) else "image_sent",mid)
                         self.log("group_pass" if shared and reply.strip()=="[[PASS]]" else "matched" if row[2]=="echo" else "replied",mid)
@@ -953,7 +958,7 @@ def send(path,content,transport=deliver,kind="chat",archive=None,room_id=None):
                 return "未送出：需要一筆有效訂閱。"
             url, sid, key, expires = rows[0]
             destination(url)
-            mid=room_id if kind in ("group","task","chat") and room_id else uid()
+            mid=room_id if kind in ("group","task","chat","identity") and room_id else uid()
             stamp=iso(time.time())
             db.execute("INSERT INTO msg(id,code,answer) VALUES(?,?,NULL)",(mid,text))
             db.execute("INSERT INTO kinds(id,kind) VALUES(?,?)",(mid,kind))
@@ -961,7 +966,7 @@ def send(path,content,transport=deliver,kind="chat",archive=None,room_id=None):
                 db.execute("INSERT INTO saved.direct VALUES(?,?,?,?,1)",(mid,"out",time.time(),text))
             db.execute("INSERT INTO trace(at,op,ref) VALUES(?,?,?)",(stamp,"created_"+kind,mid))
         event=dict(eventId=mid,name=EVENT,timestamp=stamp,data=dict(room="private" if path.name=="private.sqlite" else "demo",id=mid),cursor=None)
-        attempts=1 if kind=="chat" and room_id else 3
+        attempts=1 if kind in ("chat","identity") and room_id else 3
         for attempt in range(attempts):
             if not db.execute("SELECT 1 FROM subs WHERE url=? AND sid=? AND key=? AND expires>?",(url,sid,key,time.time())).fetchone():
                 return "訂閱已變更，停止傳送。"

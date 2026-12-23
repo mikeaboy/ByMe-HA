@@ -7,7 +7,7 @@ import sqlite3
 import threading
 import time
 
-from . import mcp, activity, group_turns
+from . import mcp, activity, group_turns, onboarding
 from .bridge import Relay
 from .residents import Binding, Resident
 
@@ -58,11 +58,12 @@ class Subscriptions:
             db.execute("""CREATE TABLE IF NOT EXISTS private_links(
                 room TEXT PRIMARY KEY, host TEXT, route TEXT, floor INTEGER)""")
             group_turns.install(db)
+            self.pending={r:e for r,e in db.execute("SELECT room,coalesce(expires,0) FROM onboarding LEFT JOIN invitations_mobile USING(ticket) WHERE source='mcp'")}
             rows = db.execute("""SELECT room,route FROM private_links
-                JOIN cards USING(room) WHERE host=? AND room NOT IN
+                WHERE (room IN (SELECT room FROM cards) OR room IN (SELECT room FROM onboarding)) AND host=? AND room NOT IN
                 (SELECT room FROM removed_rooms)""",(host,)).fetchall()
         for room,route in rows:
-            if room in directory.rooms:
+            if room in directory.rooms or room in self.pending:
                 self.attach(room,route)
         directory.links = self
         thread=threading.Thread(target=group_turns.run,args=(self,),daemon=True)
@@ -97,9 +98,13 @@ class Subscriptions:
         thread.start()
         return link
 
-    def setup(self,room):
+    def setup(self,room,pending=False):
         with closing(sqlite3.connect(self.store)) as db, db:
-            if not isinstance(room,str) or room not in self.directory.rooms or not db.execute(
+            if pending:
+                row=db.execute("SELECT expires FROM onboarding JOIN invitations_mobile USING(ticket) WHERE room=? AND source='mcp'",(room,)).fetchone()
+                if not row:raise ValueError()
+                self.pending[room]=row[0]
+            elif not isinstance(room,str) or room not in self.directory.rooms or not db.execute(
                     "SELECT 1 FROM cards WHERE room=?",(room,)).fetchone():
                 raise ValueError("請選擇透過邀請建立的住戶。")
             link=self.links.get(room)
@@ -133,6 +138,7 @@ class Subscriptions:
                 db.execute("DELETE FROM turn_results WHERE member=?",(room,))
                 db.execute("DELETE FROM group_turns WHERE member=?",(room,))
                 db.execute("DELETE FROM private_links WHERE room=?",(room,))
+            self.pending.pop(room,None)
             self.links.pop(room)
             self.routes={k:v for k,v in self.routes.items() if v[1] is not link}
             link.guard.close()
@@ -200,9 +206,10 @@ class Subscriptions:
         room,link=item
         listener=request.server
         with link.access:
-            if link.guard.stopped or room not in self.directory.rooms or self.stop.is_set():
+            if link.guard.stopped or (room not in self.directory.rooms and self.pending.get(room,0)<=time.time()) or self.stop.is_set():
                 return request.respond(404,{})
-            link.guard.home = getattr(self.directory, "home", None)
+            link.guard.inviting=room not in self.directory.rooms
+            link.guard.home = None if link.guard.inviting else getattr(self.directory, "home", None)
             request.server=link
             try:
                 if request.command=="GET":
@@ -214,9 +221,15 @@ class Subscriptions:
     def pump(self,room,link):
         relay=Relay(self.store,link.path,room,link.transport,link.archive)
         while not self.stop.wait(.5):
+            if room not in self.directory.rooms and room in self.pending and self.pending[room]<=time.time():
+                with self.directory.lock:
+                    if room not in self.directory.rooms:
+                        self.disconnect(room)
+                        with closing(sqlite3.connect(self.store)) as db,db:
+                            db.execute("DELETE FROM onboarding WHERE room=?",(room,))
+                        return
             with link.guard.deliveries.sending():
-                if link.guard.stopped or room not in self.directory.rooms:
-                    return
+                if link.guard.stopped:return
                 try:
                     if getattr(link.guard,"reset_inbox",False):
                         relay.inbox_cursor=0
@@ -224,7 +237,11 @@ class Subscriptions:
                     if self.active(link):
                         floor=self.floor(room)
                         if floor is not None:
-                            relay.tick(min_seq=floor)
+                            if room in self.directory.rooms:
+                                self.pending.pop(room,None)
+                                relay.tick(min_seq=floor)
+                            elif room in self.pending:onboarding.deliver(self,room,link)
+                            else:return
                 except (OSError,ValueError,sqlite3.Error):
                     if link.guard.allow("delivery_error",1):
                         link.guard.log.warning("private_delivery_error")
