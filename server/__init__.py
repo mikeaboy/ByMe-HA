@@ -38,6 +38,10 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
     push=realtime.Push(devices,tunnel_host)
     slots=threading.BoundedSemaphore(24)
 
+    from .members import Members
+    from . import member_web
+    members = Members(devices) if tunnel_host else None
+
     class Handler(mcp.Handler):
         def setup(self):
             self.request.settimeout(10)
@@ -46,10 +50,13 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
         def log_message(self, *args):
             pass
 
-        def respond(self, code, value, prior=None, *, session=None):
+        def respond(self, code, value, prior=None, *, session=None, member=None):
             data = json.dumps(value).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
+            if member is not None:
+                age = 2592000 if member else 0
+                self.send_header("Set-Cookie",f"__Host-byme-member={member}; Path=/; Max-Age={age}; Secure; HttpOnly; SameSite=Strict")
             if session is not None:
                 age=15552000 if session else 0
                 self.send_header("Set-Cookie",f"__Host-byme-device={session}; Path=/; Max-Age={age}; Secure; HttpOnly; SameSite=Strict")
@@ -73,6 +80,10 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 return directory.links.dispatch(self)
             if tunnel_host and not allowed(self, tunnel_host):
                 return self.respond(404, {})
+            if members and self.path == "/mobile/members":
+                if not getattr(directory, "home", None):
+                    return self.respond(404,{})
+                return member_web.serve(self,members,tunnel_host)
             if self.command=="GET" and self.path=="/mobile":
                 self.send_response(308)
                 self.send_header("Location","/mobile/")
@@ -296,4 +307,3 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
     listener.server_close=finish
     listener.directory = directory
     return listener
-

@@ -40,6 +40,10 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
 
     home = getattr(getattr(sync, "directory", None), "home", None) if enabled else None
 
+    from .members import Members
+    from . import member_web
+    members = Members(devices) if home and enabled else None
+
     def is_owner(request):
         return bool(home and request.headers.get_all("X-Remote-User-Id") == [home.credentials.owner])
 
@@ -92,6 +96,8 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                  '<details><summary>連線網址與說明</summary>',f'<p>手機版　<a target="_blank" rel="noreferrer" href="https://{escape(host)}/mobile/">開啟 ByMe 手機版</a><br>手機網址　https://{escape(host)}/mobile/<br>Mac 網址　https://{escape(host)}<br>Tunnel 內部目的地　http://{origin}:8100</p>',
                  "<p>Mac v0.8.0 以上已配對時會自動重連，無需重發配對碼。僅限合成資料，配對後可查看全部測試房間，僅屋主可管理。</p></details>",
                  fold("配對新裝置",naming("invite")),"<h3>已配對裝置</h3>"]
+        if members:
+            lines.insert(0,member_web.controls(members,host,csrf,button,fold))
         paired=devices.paired()
         for device,name,place,stamp,kind,ip,location in paired:
             view=devices.readonly(device)
@@ -187,6 +193,20 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                 return self.send_error(403)
             name=fields.get("name",[""])[0]
             place=fields.get("place",[""])[0]
+            if action.startswith("member-"):
+                if not members or not is_owner(self):
+                    return self.send_error(403)
+                match = re.fullmatch(r"member-(stop|resume|reset|tofamily|tofriend)-([a-f0-9]{32})",action)
+                try:
+                    if action == "member-new" and fields.get("role") in (["owner"],["family"],["friend"]):
+                        result = members.manage(fields["role"][0],name)
+                    elif match:
+                        result = members.manage(*match.groups())
+                    else:
+                        return self.send_error(400)
+                except ValueError as exc:
+                    result = str(exc)
+                return self.render("<p style='overflow-wrap:anywhere'>"+escape(result)+"</p>")
             if action.startswith("ha-"):
                 if not home:
                     return self.send_error(403)

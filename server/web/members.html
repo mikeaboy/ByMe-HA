@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ByMe · 成員空間</title>
+<style nonce="NONCE">
+:root{--bg:#f6f7f4;--paper:#fff;--line:#dee4df;--ink:#20352e;--muted:#536961;--accent:#086454;--soft:#def2e9;--s:8px;--m:16px;--l:24px;--radius:12px;font:16px system-ui}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink)}
+#ticket{overflow-wrap:anywhere}main{max-width:640px;margin:auto;padding:var(--m)}h1{font-size:24px}
+form,article{background:var(--paper);padding:var(--m);border-radius:var(--radius)}
+input,select,button{padding:12px;border:1px solid var(--line);border-radius:var(--s);font:inherit;color:inherit;background:var(--paper);width:100%;min-width:0}
+label{display:block;margin-bottom:var(--m)}button,summary{cursor:pointer}
+button[type=submit]{background:var(--accent);color:var(--paper)}
+#log{height:48dvh;overflow:auto;margin:var(--s) 0}
+article{width:fit-content;max-width:88%;overflow-wrap:anywhere;margin:var(--s) 0}
+.mine{margin-left:auto;background:var(--soft)}
+small,summary{color:var(--muted)}small{display:block;margin-bottom:4px}
+#compose{display:flex;gap:var(--s);padding:var(--s)}#compose button{width:auto;white-space:nowrap}
+details{padding:var(--m) 0}details button{margin-top:var(--s)}
+</style>
+<main>
+<h1>ByMe · 成員空間</h1>
+<p id="notice" role="status"></p>
+<div id="entry" hidden>
+<form id="login">
+<label>登入名稱<input name="name" autocomplete="username" required maxlength="32"></label>
+<label>密碼（12 至 128 字）<input type="password" name="password" autocomplete="current-password" required minlength="12" maxlength="128"></label>
+<label>首次啟用或重設時填入啟用碼<input type="password" name="ticket" autocomplete="off"></label>
+<button type="submit">登入或啟用</button>
+</form>
+<details><summary>使用另一台裝置的登入碼</summary>
+<form id="redeem"><label>一次性登入碼<input type="password" name="code" required autocomplete="off"></label>
+<button type="submit">使用登入碼</button></form></details></div>
+<section hidden>
+<select aria-label="切換聊天室"></select>
+<div id="log" aria-label="最近 80 則訊息"></div>
+<form id="compose"><input name="message" placeholder="輸入文字" aria-label="訊息" maxlength="1000" required autocomplete="off"><button type="submit">送出</button></form>
+<details><summary></summary><button id="code">產生其他裝置登入碼</button><p id="ticket" ></p><button id="logout">登出</button><button id="logoutAll">登出所有裝置</button></details>
+</section>
+</main>
+<script nonce="NONCE">
+const q=s=>document.querySelector(s), login=q('#login'), view=q('section'), log=q('#log'), rooms=q('select'), compose=q('#compose'), note=q('#notice')
+let busy=false,last='',identity=''
+function reset(){
+  q('#entry').hidden=false; view.hidden=true; rooms.replaceChildren(); log.replaceChildren()
+  last='';identity='';compose.reset();q('#ticket').textContent='';q('#redeem').reset();login.reset();q('summary').textContent='';q('section details').open=false
+}
+async function call(action,fields={}){
+  if(busy)return
+  busy=true;rooms.disabled=true;compose.elements.message.readOnly=action==='send'
+  try{
+    const r=await fetch(location.pathname,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({action,room:rooms.value,identity,...fields})})
+    if(r.status===401||action.startsWith('logout')&&r.ok){
+      reset();note.textContent=action==='redeem'?'登入碼無效或已過期。':action==='login'?'登入失敗，請檢查名稱、密碼、啟用碼，或稍後再試。':'';return
+    }
+    if(r.status===409){reset();note.textContent='請使用未配對屋主裝置的獨立瀏覽器。';return}
+    if(!r.ok){log.replaceChildren();last='';rooms.value='';throw Error()}
+    if(action==='code'){
+      const code=(await r.json()).code
+      q('#ticket').textContent='限本人使用，3 分鐘有效。 '+code
+      setTimeout(()=>{if(q('#ticket').textContent.includes(code))q('#ticket').textContent=''},180000)
+      return
+    }
+    if(action==='login'||action==='redeem'){login.reset();q('#redeem').reset();busy=false;return await call('read')}
+    const d=await r.json()
+    if(action==='send')compose.reset()
+    identity=d.identity
+    note.textContent='';q('#entry').hidden=true;view.hidden=false
+    q('summary').textContent=d.name+' · '+d.role
+    const current=JSON.stringify(d)
+    if(current===last)return
+    last=current
+    rooms.replaceChildren(...Object.entries(d.rooms).map(([id,label])=>new Option(label,id)))
+    rooms.value=d.room;log.replaceChildren()
+    for(const [name,mine,text,stamp] of d.posts){
+      const row=document.createElement('article'),tag=document.createElement('small')
+      if(mine)row.className='mine'
+      tag.textContent=name+' · '+new Date(stamp*1000).toLocaleString()
+      row.append(tag,text);log.append(row)
+    }
+    log.scrollTop=log.scrollHeight
+  }catch{if(action==='read'){log.replaceChildren();last=''}note.textContent=action==='send'?'無法確認送達，請重新整理核對。':'暫時無法讀取，請重新整理。'}
+  finally{busy=false;rooms.disabled=false;compose.elements.message.readOnly=false}
+}
+q('#redeem').onsubmit=e=>{e.preventDefault();call('redeem',Object.fromEntries(new FormData(e.target)))}
+q('#code').onclick=()=>call('code')
+login.onsubmit=e=>{e.preventDefault();call('login',Object.fromEntries(new FormData(login)))}
+compose.onsubmit=e=>{e.preventDefault();call('send',{message:compose.elements.message.value})}
+rooms.onchange=()=>{compose.reset();log.replaceChildren();last='';call('read')}
+for(const id of ['logout','logoutAll'])q('#'+id).onclick=()=>call(id)
+window.onpageshow=()=>call('read')
+window.onpagehide=reset
+setInterval(()=>{if(!document.hidden&&!view.hidden)call('read')},6000)
+</script>
+</html>
