@@ -494,6 +494,84 @@ class TestAgy(unittest.TestCase):
         self.tick()
         self.assertFalse(self.post(b))
 
+    def test_schedule_scope_and_owner_controls(self):
+        self.start_round(6,False)
+        a,b=self.tokens[self.key],self.tokens[self.other]
+        mid=self.post(a)["id"]
+        for minutes in (4,1441,True):
+            self.assertFalse(self.post(a,"manage_wait",action="create",kind="timer",id=mid,minutes=minutes)["ok"])
+        self.assertTrue(self.post(a,"manage_wait",action="create",kind="timer",id=mid,minutes=5)["ok"])
+        self.assertFalse(self.post(b,"manage_wait",action="cancel",id=mid)["ok"])
+        self.assertEqual(self.post(b,"manage_wait",action="list")["result"],[])
+        self.assertEqual(len(self.post(a,"manage_wait",action="list")["result"]),1)
+        request=dict(op="discussion_schedule",room=self.room,seq=self.round_id,member=self.key,id=mid)
+        self.d.change(dict(request,action="edit",minutes=10))
+        self.assertGreater(self.d.snapshot()["live"][self.room]["schedules"][0]["due"],time.time()+590)
+        self.d.change(dict(request,action="wake"))
+        self.assertRaises(ValueError,self.d.change,dict(request,action="wake"))
+        self.tick()
+        self.assertNotEqual(self.post(a)["id"],mid)
+
+    def test_schedule_pause_restart_and_limit(self):
+        self.start_round(6,False)
+        a=self.tokens[self.key]
+        for i in range(3):
+            job=self.post(a)
+            self.assertTrue(self.post(a,"reply",id=job["id"],text='[[WAIT:{"kind":"timer","minutes":5}]]')["waiting"])
+            self.action("pause")
+            with self.db:self.db.execute("UPDATE schedules SET due=1")
+            with closing(sqlite3.connect(self.path)) as db:group_turns.install(db)
+            self.tick()
+            self.assertFalse(self.post(a))
+            self.action("continue")
+            self.tick()
+            self.tick()
+            self.assertEqual(self.d.snapshot()["live"][self.room]["timer_remaining"],2-i)
+        self.assertFalse(self.post(a,"manage_wait",id=self.post(a)["id"],action="create",kind="timer",minutes=5)["ok"])
+        self.assertEqual(self.d.snapshot()["live"][self.room]["used"],0)
+
+    def test_message_and_owner_wakes(self):
+        self.start_round(6,False)
+        a=self.tokens[self.key]
+        self.answer(self.key,'[[WAIT:{"kind":"message","minutes":5}]]')
+        self.tick()
+        self.assertFalse(self.post(a))
+        self.answer(self.other,"新結果")
+        self.tick()
+        job=self.post(a)
+        self.assertIn("新結果",job["text"])
+        self.assertTrue(self.post(a,"manage_wait",action="create",kind="owner",id=job["id"])["ok"])
+        self.tick()
+        self.assertFalse(self.post(a))
+        self.message("下一步",self.room)
+        self.tick()
+        self.assertIn("下一步",self.post(a)["text"])
+        self.assertEqual(self.post(a,"manage_wait",action="list")["result"],[])
+
+    def test_work_or_timer_only_once(self):
+        self.start_round(6,False)
+        a,b=self.tokens[self.key],self.tokens[self.other]
+        mid=self.post(a,work_status=True)["id"]
+        self.answer(self.other,'[[WAIT:{"kind":"work","member":"A","minutes":30}]]')
+        with self.db:self.db.execute("UPDATE schedules SET due=1")
+        self.post(a,"reply",id=mid,text="done")
+        self.tick()
+        self.assertIn("done",self.post(b)["text"])
+        self.tick()
+        self.assertFalse(self.post(b))
+        self.assertEqual(self.d.snapshot()["live"][self.room]["timer_remaining"],3)
+
+    def test_cancel_and_end_remove_timer(self):
+        self.start_round(6,False)
+        a=self.tokens[self.key]
+        mid=self.answer(self.key,'[[WAIT:{"kind":"timer","minutes":60}]]')["id"]
+        self.assertTrue(self.post(a,"manage_wait",action="cancel",id=mid)["ok"])
+        self.answer(self.other,'[[WAIT:{"kind":"owner","minutes":5}]]')
+        self.action("end")
+        self.tick()
+        self.assertFalse(self.db.execute("SELECT 1 FROM schedules").fetchone())
+        self.assertFalse(self.post(a))
+
     def test_summary_within_cap(self):
         self.start_round()
         self.answer(self.key)

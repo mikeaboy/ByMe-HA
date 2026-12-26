@@ -726,6 +726,27 @@ function ruleArea(value=''){
  area.setAttribute('aria-label','群規');area.placeholder='例如：每輪都接話，延續最新發言。';
  return area;
 }
+function schedules(k){
+ const state=directory.live?.[k]||{},items=state.schedules||[];
+ const rows=[el('p','hint','本輪還可定時喚醒 '+(state.timer_remaining??3)+' 次。手動暫停期間不會喚醒。')];
+ if(!items.length)rows.push(el('p','','目前沒有等待中的住戶'));
+ for(const item of items){
+  const due=item.due?new Date(item.due*1000).toLocaleString('zh-TW',{hour12:false}):'未設定時間';
+  const update=async(action,minutes=0)=>{
+   await change({op:'discussion_schedule',room:k,seq:state.round_seq,id:item.id,member:item.member,action,minutes});
+   schedules(k);
+  };
+  const minutes=field('5–1440 分鐘',4);minutes.inputMode='numeric';
+  const wake=button('提前喚醒',()=>update('wake'),'soft');
+  wake.disabled=state.discussion_state==='paused';
+  rows.push(el('strong','',name(item.member)),el('p','',item.label+(item.reason?' · '+item.reason:'')),
+   el('p','hint',due),div('flex',minutes,button('改時間',()=>{
+    const n=Number(minutes.value);if(!Number.isInteger(n)||n<5||n>1440)throw Error('請輸入 5–1440 分鐘');
+    return update('edit',n);
+   },'soft')),div('flex',wake,button('取消等待',()=>confirmAction('取消等待？','取消後不會立即喚醒。',()=>update('cancel')),'danger')));
+ }
+ box('等待與排程',...rows,button('返回群組資訊',details,'soft'));
+}
 function details(){
  const k=room,card=directory.cards[k],group=isGroup(k);
  const stats=group?[el('p','round-counts',roundStats(k).slice(3)||'尚未開始')]:[];
@@ -740,6 +761,7 @@ function details(){
     closeSheet();toast('已送出「'+title+'」');
    }),id==='end'?'danger':'soft');
    content.push(button('更多討論操作',()=>box('討論操作',el('p','hint',current.discussion_status),
+    button('等待與排程',()=>schedules(k),'soft'),
     action('continue','繼續討論','從目前進度繼續，沿用剩餘額度。'),
     action('summary','整理結論','停止其他待回覆事件，由一位住戶整理後結束，占一則額度。'),
     action('end','結束討論','停止本輪回覆與重新加入。')),'soft'));
@@ -815,10 +837,10 @@ function roundStats(k,compact=false){
 function pauseControl(k){
  const current=directory.live?.[k],row=head.firstElementChild;
  let toggle=row.querySelector('.pause-discussion');
- if(directory.readonly||!current?.round_seq||!['open','paused'].includes(current.discussion_state)||current.used>=current.cap){
-  toggle?.remove();return;
- }
- const paused=current.discussion_state==='paused';
+ const phase=current?.discussion_state,paused=phase==='paused';
+ const reason=directory.readonly?'僅供閱覽':!current?.round_seq?'尚未開始討論':
+  phase==='summary'?'正在整理結論':phase==='failed'?'整理失敗，請從更多操作繼續':
+  !['open','paused'].includes(phase)?'討論已結束':!current.cap?'回覆上限為零':current.used>=current.cap?'已達回覆上限':'';
  if(!toggle){
   toggle=button('',async()=>{
    const state=directory.live?.[k];
@@ -827,6 +849,9 @@ function pauseControl(k){
   },'soft pause-discussion');
   row.append(toggle);
  }
+ toggle.disabled=!!reason;toggle.title=reason;
+ const note=head.querySelector('.group-note');
+ if(note&&reason&&!note.textContent.includes(reason))note.textContent=reason+' · '+note.textContent;
  toggle.textContent=paused?'繼續':'暫停';toggle.setAttribute('aria-label',toggle.textContent+'討論');
 }
 function groupNote(k){

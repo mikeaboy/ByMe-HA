@@ -187,11 +187,19 @@ class Directory:
                 self.links.disconnect(body["room"])
             if op in ("task_create","task_approve") and (not self.links or self.links.presence().get(body.get("room") if isinstance(body.get("room"),str) else "")!="online"):
                 raise ValueError("住戶尚未待命，請先確認訂閱。")
-            if op in ("discussion_pause","discussion_continue","discussion_summary","discussion_end"):
+            if op in ("discussion_schedule","discussion_pause","discussion_continue","discussion_summary","discussion_end"):
                 from .group_turns import control
                 room,seq=body.get("room"),body.get("seq")
                 if not self.links or not isinstance(room,str) or room not in self.rooms or not room.startswith("group:") or type(seq) is not int or not 0<seq<2**63:
                     raise ValueError("找不到本輪討論。")
+                if op=="discussion_schedule":
+                    from .group_turns import manage_wait
+                    with db:
+                        db.execute("BEGIN IMMEDIATE")
+                        if not all(isinstance(body.get(k),str) for k in ("member","id","action")) or not manage_wait(
+                                db,room,seq,body["member"],body["id"],body["action"],body.get("minutes",0),owner=True):
+                            raise ValueError("請確認排程仍有效，時間為 5–1440 分鐘。暫停期間無法喚醒。")
+                    return {"ok":True}
                 states={} if op=="discussion_end" else self.links.presence()
                 with db:
                     db.execute("BEGIN IMMEDIATE")

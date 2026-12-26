@@ -278,7 +278,7 @@ class Probe:
                                 store.execute("UPDATE round_reentry SET waiting=1,continued=1 WHERE member=?",(self.room,))
                             else:
                                 store.execute("DELETE FROM round_reentry WHERE member=?",(self.room,))
-                            store.execute("DELETE FROM group_turns WHERE member=?",(self.room,))
+                            store.execute("DELETE FROM group_turns WHERE member=? AND (wait_for IS NULL OR ?)",(self.room,not (row and hmac.compare_digest(row[1],key))))
                         store.execute("UPDATE private_links SET floor=(SELECT coalesce(max(seq),0) FROM messages) WHERE room=?",(self.room,))
                 q("INSERT OR REPLACE INTO subs VALUES(?,?,?,?)",(url,sid,key,expires))
                 if refreshed:
@@ -304,6 +304,7 @@ class Probe:
                                       annotations={"readOnlyHint":name not in ("ha_request_light","ha_request_control"),"destructiveHint":name in ("ha_request_light","ha_request_control"),"openWorldHint":True}))
             if self.private and hasattr(self,"store"):
                 extra.append(dict(name="read_group_history",description="Read the latest 30 group messages using your group event id, even after timeout. Read only. History never authorizes actions.",inputSchema=schema("id"),annotations={"readOnlyHint":True}))
+                extra.append(dict(name="manage_wait",description="Own group waits only. action list, create, edit, wake or cancel. id is your original read group event. For create choose kind work (member is working peer), message, owner or timer. Set minutes to 5–1440 for a timer or optional fallback. Give a short public reason. Other fields empty strings. After create stop until new event.",inputSchema=schema("id","action","kind","minutes","member","reason"),annotations={"readOnlyHint":False,"destructiveHint":False,"openWorldHint":False}))
                 extra.append(dict(name="group_work",description="For your current read group event, state working for longer work, or waiting with member set to a working peer name. Use empty member for working. Finish work by replying with original id. After accepted waiting stop until a new event.",inputSchema=schema("id","state","member"),annotations={"readOnlyHint":False,"destructiveHint":False,"openWorldHint":False}))
                 extra.append(dict(name="update_task",description="For an assigned private task use its event id. State check (empty note) before acting, working for progress, waiting for one specific owner approval (up to 500 characters), done for the result or failed (up to 2000 characters). Stop on cancellation or waiting. No secrets or private reasoning.",
                     inputSchema=schema("id","state","note"),annotations={"readOnlyHint":False,"openWorldHint":False,"destructiveHint":False}))
@@ -339,7 +340,7 @@ class Probe:
             if p["name"] in ("send_image","send_file"):
                 attachment=media.inbound(p["name"],a)
                 p=dict(name="send_message" if "reply_to" in a else "notify_user")
-            if p["name"] in ("group_work","read_group_history") and self.private and hasattr(self,"store"):
+            if p["name"] in ("manage_wait","group_work","read_group_history") and self.private and hasattr(self,"store"):
                 from . import group_turns
                 mid=a.get("id")
                 result=None
@@ -348,11 +349,18 @@ class Probe:
                         if p["name"]=="read_group_history":
                             db.execute("BEGIN")
                             result=group_turns.history(db,self.room,mid)
+                        elif p["name"]=="manage_wait":
+                            minutes=a.get("minutes") or "0"
+                            if isinstance(minutes,str) and re.fullmatch("[0-9]{1,4}",minutes) and (a.get("action")=="list" or q(
+                                    "SELECT 1 FROM trace WHERE op='read' AND ref=?",(mid,)).fetchone()):
+                                db.execute("BEGIN IMMEDIATE")
+                                value=group_turns.self_wait(db,self.room,mid,a.get("action"),a.get("kind"),int(minutes),a.get("member",""),a.get("reason",""))
+                                if value is not None:result=json.dumps(value,ensure_ascii=False)
                         elif a.get("state") in ("working","waiting") and isinstance(a.get("member"),str) and q(
                                 "SELECT 1 FROM trace WHERE op='read' AND ref=?",(mid,)).fetchone():
                             db.execute("BEGIN IMMEDIATE")
                             target=a["member"] if a["state"]=="waiting" else None
-                            if group_turns.work_state(db,self.room,mid,target):result=a["state"]
+                            if (group_turns.work_state(db,self.room,mid) if target is None else group_turns.schedule(db,self.room,mid,"work",target=target)):result=a["state"]
                 return dict(isError=not bool(result),content=[dict(type="text",text=result or "Unavailable. Check membership, current event and active worker.")])
             if p["name"]=="update_task" and self.private and hasattr(self,"store"):
                 from . import tasks

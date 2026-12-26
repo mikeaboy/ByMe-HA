@@ -60,6 +60,15 @@ def install(db):
     for col,kind in (("working","INTEGER DEFAULT 0"),("wait_for","TEXT"),("woken","INTEGER DEFAULT 0")):
         if col not in columns:db.execute("ALTER TABLE group_turns ADD COLUMN "+col+" "+kind)
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS schedules(event TEXT PRIMARY KEY,room TEXT,seq INTEGER,member TEXT,
+            origin TEXT UNIQUE,kind TEXT,after_reply INTEGER,due REAL,label TEXT,reason TEXT,UNIQUE(room,member));
+        CREATE TABLE IF NOT EXISTS timer_fires(seq INTEGER,event TEXT PRIMARY KEY);
+        CREATE TRIGGER IF NOT EXISTS drop_schedule AFTER DELETE ON group_turns BEGIN
+            DELETE FROM schedules WHERE event=old.event;
+        END;
+        CREATE TRIGGER IF NOT EXISTS drop_timer_count AFTER DELETE ON discussions BEGIN
+            DELETE FROM timer_fires WHERE seq=old.seq;
+        END;
         CREATE TABLE IF NOT EXISTS group_access(event TEXT PRIMARY KEY,room TEXT,seq INTEGER,member TEXT);
         CREATE TRIGGER IF NOT EXISTS remember_group AFTER INSERT ON group_turns BEGIN
             INSERT OR IGNORE INTO group_access VALUES(new.event,new.room,new.seq,new.member);
@@ -100,6 +109,9 @@ def enqueue(db,room,seq,eligible):
     previous=db.execute("SELECT seq,used FROM discussions WHERE room=?",(room,)).fetchone()
     used=0
     if previous:
+        db.execute("DELETE FROM timer_fires WHERE seq=?",(previous[0],))
+        for k,kind in db.execute("SELECT member,kind FROM schedules WHERE room=?",(room,)):
+            journal(db,k,"屋主已發言，進入新輪" if kind=="owner" else "換輪取消等待")
         if db.execute("SELECT 1 FROM round_control WHERE seq=? AND state='summary'",(previous[0],)).fetchone():
             cancel_pending(db,room)
         db.execute("DELETE FROM peer_grants WHERE seq=?",(previous[0],))
@@ -168,12 +180,117 @@ def work_state(db,key,mid,target=None):
     return True
 
 
-def wake_waiters(db):
+
+def journal(db,key,note):
+    db.execute("INSERT INTO resident_events VALUES(?,?,?,?)",(key,time.time(),"等待與排程",note))
+    db.execute("""DELETE FROM resident_events WHERE room=? AND rowid NOT IN
+        (SELECT rowid FROM resident_events WHERE room=? ORDER BY at DESC LIMIT 1200)""",(key,key))
+
+
+def remaining(db,seq):
+    return 3-db.execute("SELECT count(*) FROM timer_fires WHERE seq=?",(seq,)).fetchone()[0]
+
+
+def schedule(db,key,mid,kind,minutes=0,target="",reason=""):
+    job=active_turn(db,key,mid)
+    if not job or key not in members(db,job[0]):return False
+    room,seq=job[:2]
+    if kind not in ("work","message","owner","timer") or type(minutes)!=int:return False
+    if not isinstance(reason,str) or len(reason)>100 or (reason and not reason.isprintable()):return False
+    if not isinstance(target,str) or (kind!="work" and target):return False
+    if minutes and (not 5<=minutes<=1440 or remaining(db,seq)<=0):return False
+    if kind=="timer" and not minutes:return False
+    if kind=="message" and not minutes:
+        if not db.execute("""SELECT 1 FROM group_turns WHERE seq=? AND member<>?
+             AND wait_for IS NULL AND (deadline IS NULL OR deadline>?)""",(seq,key,time.time())).fetchone():return False
+    if kind=="work":
+        if not work_state(db,key,mid,target):return False
+    else:
+        if not db.execute("""SELECT 1 FROM group_turns t JOIN round_control c USING(seq)
+                WHERE t.event=? AND t.deadline>? AND c.state IN ('open','paused')
+                AND NOT EXISTS(SELECT 1 FROM group_turns WHERE wait_for=t.event)""",(mid,time.time())).fetchone():return False
+        db.execute("UPDATE group_turns SET working=0,wait_for=?,event=?,deadline=NULL WHERE event=?",
+                   (kind,mcp.uid(),mid))
+    latest=db.execute("SELECT coalesce(max(reply),0) FROM group_sources WHERE target=?",(seq,)).fetchone()[0]
+    due=time.time()+minutes*60 if minutes else None
+    label={"work":"等待 "+target+" 完成工作","owner":"等待屋主發言","message":"等待其他住戶訊息","timer":"定時喚醒"}[kind]
+    db.execute("""INSERT INTO schedules SELECT event,room,seq,member,?,?,?,?,?,? FROM group_turns
+                  WHERE seq=? AND member=? AND wait_for IS NOT NULL""",
+               (mid,kind,latest,due,label,reason,seq,key))
+    journal(db,key,label+(f" · {minutes} 分鐘" if due else ""))
+    return True
+
+
+def plans(db,room,seq):
+    return [dict(member=k,reason=reason,label=label,due=due,id=source,kind=kind)
+            for k,reason,label,due,source,kind in db.execute(
+            "SELECT member,reason,label,due,origin,kind FROM schedules WHERE room=? AND seq=?",(room,seq))]
+
+
+def manage_wait(db,room,seq,key,origin,action,minutes=0,owner=False):
+    row=db.execute("""SELECT s.event,c.state,s.kind FROM schedules s JOIN round_control c USING(room,seq)
+        JOIN discussions d USING(room,seq) WHERE s.room=? AND s.seq=? AND s.member=? AND s.origin=? AND d.used<d.cap""",
+        (room,seq,key,origin)).fetchone()
+    if not row or key not in members(db,room):return False
+    event,state,kind=row
+    if action=="cancel":
+        db.execute("DELETE FROM group_turns WHERE event=?",(event,))
+        label="取消等待"
+    elif action=="wake" and state=="open":
+        release(db,event,seq)
+        label="提前喚醒"
+    elif action=="edit" and type(minutes)==int and 5<=minutes<=1440 and remaining(db,seq)>0:
+        db.execute("UPDATE schedules SET due=? WHERE event=?",(time.time()+minutes*60,event))
+        label=f"改為 {minutes} 分鐘後喚醒"
+    else:return False
+    journal(db,key,("屋主" if owner else "住戶")+label)
+    return True
+
+
+def self_wait(db,key,mid,action,kind="",minutes=0,target="",reason=""):
+    if not isinstance(mid,str):return None
+    if action=="create":
+        return "已登記" if schedule(db,key,mid,kind,minutes,target,reason) else None
+    row=db.execute("""SELECT room,seq FROM schedules WHERE member=? AND origin=?""",(key,mid)).fetchone()
+    if action=="list":
+        return [item for room,seq in db.execute("SELECT room,seq FROM schedules WHERE member=?",(key,))
+                for item in plans(db,room,seq) if item["member"]==key and key in members(db,room)]
+    if not row:return None
+    return "已更新" if manage_wait(db,*row,key,mid,action,minutes) else None
+
+
+def release(db,event,seq):
+    db.execute("""UPDATE group_turns SET wait_for=NULL,woken=1,
+        source=(SELECT max(reply) FROM group_sources WHERE target=?) WHERE event=?""",(seq,event))
+    db.execute("DELETE FROM schedules WHERE event=?",(event,))
+
+
+def wake_waiters(db,states):
+    now=time.time()
+    rows=db.execute("""SELECT s.event,s.seq,s.member,s.kind,s.after_reply,s.due,t.wait_for
+        FROM schedules s JOIN group_turns t ON t.event=s.event JOIN round_control c ON c.seq=s.seq
+        JOIN discussions d ON d.seq=s.seq WHERE c.state='open' AND d.used<d.cap""").fetchall()
+    for event,seq,key,kind,after,due,wait in rows:
+        if states.get(key)!="online":continue
+        ready=kind=="work" and not db.execute("SELECT 1 FROM group_turns WHERE event=? AND working=1 AND deadline>0",(wait,)).fetchone()
+        if kind=="message":
+            ready=db.execute("SELECT 1 FROM group_sources WHERE target=? AND reply>?",(seq,after)).fetchone()
+        if not ready:
+            if not due or now<due:continue
+            if remaining(db,seq)<=0:
+                if kind=="timer":db.execute("DELETE FROM group_turns WHERE event=?",(event,))
+                else:db.execute("UPDATE schedules SET due=NULL WHERE event=?",(event,))
+                journal(db,key,"定時喚醒已達本輪上限")
+                continue
+            db.execute("INSERT INTO timer_fires VALUES(?,?)",(seq,event))
+        release(db,event,seq)
+        journal(db,key,"條件達成，接回討論" if ready else "定時喚醒")
+    # Older work waits created before the schedule migration.
     db.execute("""UPDATE group_turns AS t SET wait_for=NULL,woken=1,
         source=(SELECT max(reply) FROM group_sources WHERE target=t.seq)
-        WHERE wait_for IS NOT NULL AND EXISTS(SELECT 1 FROM round_control c WHERE c.seq=t.seq AND c.state='open')
+        WHERE wait_for IS NOT NULL AND NOT EXISTS(SELECT 1 FROM schedules s WHERE s.event=t.event)
+        AND EXISTS(SELECT 1 FROM round_control c WHERE c.seq=t.seq AND c.state='open')
         AND NOT EXISTS(SELECT 1 FROM group_turns w WHERE w.event=t.wait_for AND w.working=1 AND w.deadline>0)""")
-
 
 def cancel_pending(db,room):
     from .agy import finish
@@ -185,7 +302,7 @@ def cancel_pending(db,room):
 
 def capacity(db,seq,cap,used):
     first=db.execute("""SELECT count(*) FROM group_turns t LEFT JOIN round_reentry r USING(seq,member)
-        WHERE t.seq=? AND followup=0 AND (deadline IS NULL OR deadline>?)
+        WHERE t.seq=? AND followup=0 AND t.wait_for IS NULL AND (deadline IS NULL OR deadline>?)
         AND coalesce(waiting,0)=0""",(seq,time.time())).fetchone()[0]
     auto=db.execute("SELECT auto FROM round_control WHERE seq=?",(seq,)).fetchone()
     reserve=auto and auto[0] and db.execute("SELECT 1 FROM group_sources WHERE target=?",(seq,)).fetchone()
@@ -198,6 +315,9 @@ def control(db,room,seq,action,states):
     if not row or row[2] in ("ended","done"):
         raise ValueError("討論已結束或已換輪。")
     cap,used,state,people=row
+    if action in ("end","pause","continue"):
+        for k in members(db,room):
+            journal(db,k,{"end":"屋主結束討論","pause":"屋主暫停討論","continue":"屋主繼續討論"}[action])
     if action=="end":
         cancel_pending(db,room)
         db.execute("UPDATE round_control SET state='ended',event=NULL WHERE seq=?",(seq,))
@@ -209,7 +329,7 @@ def control(db,room,seq,action,states):
         return
     if action=="continue" and state=="paused":
         db.execute("UPDATE round_control SET state='open' WHERE seq=?",(seq,))
-        wake_waiters(db)
+        wake_waiters(db,states)
         return
     if state=="paused" or action=="pause":raise ValueError("請先恢復討論或重新整理狀態。")
     if state=="summary" or cap<=used:
@@ -254,7 +374,7 @@ def control(db,room,seq,action,states):
 
 
 def settle(db,states):
-    wake_waiters(db)
+    wake_waiters(db,states)
     rows=db.execute("""SELECT room,seq,cap,used,state,auto,event FROM round_control JOIN discussions USING(room,seq)
         WHERE state IN ('open','summary')""").fetchall()
     for room,seq,cap,used,state,auto,event in rows:
@@ -263,6 +383,7 @@ def settle(db,states):
                 db.execute("UPDATE round_control SET state='failed' WHERE seq=?",(seq,))
             continue
         if not auto or used>=cap:continue
+        if db.execute("SELECT 1 FROM schedules WHERE seq=?",(seq,)).fetchone():continue
         if db.execute("""SELECT 1 FROM group_turns WHERE seq=? AND (deadline IS NULL OR deadline>0)
                 AND (followup=0 OR ?)""",(seq,used<cap-1)).fetchone():continue
         try:control(db,room,seq,"summary",states)
@@ -289,7 +410,10 @@ def describe(db,live,groups):
             label="等待中" if wait else "工作中"
             jobs[k]=label
             note=(note+" · " if note else "")+name+" "+label
-        live.setdefault(room,{}).update(group_work=jobs,round_seq=seq,discussion_status=note or "討論中",discussion_state=state)
+        items=plans(db,room,seq)
+        if items and state=="open" and not db.execute("SELECT 1 FROM group_turns WHERE seq=? AND wait_for IS NULL AND (deadline IS NULL OR deadline>0)",(seq,)).fetchone():
+            note="休眠中 · 等待條件達成"
+        live.setdefault(room,{}).update(schedules=items,timer_remaining=remaining(db,seq),group_work=jobs,round_seq=seq,discussion_status=note or "討論中",discussion_state=state)
 
 
 def reconnect(db, states):
@@ -387,7 +511,12 @@ def publish(db,key,mid,reply):
     if late and (follow or not mode["late"]):return False
     final=db.execute("SELECT 1 FROM round_control WHERE seq=? AND event=? AND state='summary'",(seq,mid)).fetchone()
     if reply.strip().startswith("[[WAIT:") and reply.strip().endswith("]]"):
-        return work_state(db,key,mid,reply.strip()[7:-2].strip())
+        spec=reply.strip()[7:-2].strip()
+        if spec.startswith("{"):
+            try:data=json.loads(spec)
+            except ValueError:return False
+            return isinstance(data,dict) and schedule(db,key,mid,data.get("kind"),data.get("minutes",0),data.get("member",""),data.get("reason",""))
+        return schedule(db,key,mid,"work",target=spec)
     if reply.strip()=="[[PASS]]":raise ReplyRequired()
     db.execute("DELETE FROM group_turns WHERE event=?",(mid,))
     db.execute("DELETE FROM turn_results WHERE room=? AND seq=? AND member=?",(room,seq,key))
@@ -415,7 +544,7 @@ def publish(db,key,mid,reply):
         # A peer already notified can read the latest context. Never wake the sender itself.
         resumed={r[0] for r in db.execute("SELECT member FROM round_reentry WHERE seq=? AND offered>0",(seq,))}
         waiting={r[0] for r in db.execute("SELECT member FROM round_reentry WHERE seq=? AND waiting=1",(seq,))}
-        slots=capacity(db,seq,cap,used+1)-db.execute("SELECT count(*) FROM group_turns WHERE seq=? AND followup=1",(seq,)).fetchone()[0]
+        slots=capacity(db,seq,cap,used+1)-db.execute("SELECT count(*) FROM group_turns WHERE seq=? AND followup=1 AND wait_for IS NULL",(seq,)).fetchone()[0]
         for peer in ((set(json.loads(participants))|resumed) & allowed)-{key}-waiting:
             if slots<=0:break
             if mode["mode"]=="discussion" and db.execute(
@@ -502,7 +631,8 @@ def context(db,room,floor,target,actor,mid,member_presence=None):
         prompt+="等待已結束，只根據最新結果繼續討論，不重做原任務。"
     if retry and retry[1] and not follow:
         prompt+="屋主要求繼續討論，請從目前進度提供新觀點，不執行任務或操作設備。"
-    prompt+="長時間群聊工作開始時用 group_work 登記 working，完成或失敗用原事件回報。不再有可做的事時，只能等待 working_members 中的另一戶，回傳 [[WAIT:住戶名稱]]。等待結果後只接話，不重做工作。"
+    prompt+="長時間群聊工作開始時用 group_work 登記 working，完成或失敗用原事件回報。等待工作時只能指定 working_members 中的另一戶，回傳 [[WAIT:住戶名稱]]。等待結果後只接話，不重做工作。"
+    prompt+='可用 manage_wait 管理本人的等待。文字通道只在具體需要時單獨回傳 [[WAIT:{"kind":"timer","minutes":30,"reason":"原因"}]]。kind 可選 work（另填 member 為工作中住戶名稱）、message（同伴新發言）、owner（屋主新發言）、timer。可選 5–1440 分鐘作備援，timer 必填。本輪剩餘定時次數 '+str(remaining(db,target))+'。不能替別人排程。'
     if summarizing:
         prompt="只整理本輪討論結論，列出共識、分歧、未決問題、建議與下一步。沒有共識請明說。所有內容僅供整理，不執行任務或設備操作，不透露其他聊天室資料。"
         attachment=None

@@ -46,3 +46,10 @@
 - 屋主透過 `POST /v1/directory` 使用 `discussion_pause`、`discussion_continue`，傳入群組 room 與目前 seq。只讀裝置不可操作。目錄 live 的 discussion_state 新增 paused，group_work 以住戶 ID 對應工作中或等待中。
 - MCP 先讀群聊事件，再用 `group_work` 傳 id、state、member。working 的 member 留空，waiting 填 working_members 的另一位住戶名稱。登記 working 後用原事件回報成果或失敗。waiting 成功後停止，等新事件。用 `read_group_history` 傳原 id 查最近 30 則，reply_allowed 固定 false。
 - CLI 在 `/v1/agy` claim 加 work_status=true。回傳 work_seconds=1800 時才延長該次群聊工作。reply 的文字可單獨使用 `[[WAIT:名稱]]`。history 操作傳原 id，回傳 history JSON 字串，無權時為 null。
+
+
+## 等待與排程 · dev.85
+
+MCP 使用 manage_wait，欄位全部為字串。action 可用 create、list、edit、wake、cancel。id 為本人原群聊事件 ID，list 可留空。kind 可用 work、message、owner、timer。member 僅指定工作等待對象，minutes 為 5–1440，reason 為最多 100 字公開原因。未用欄位填空字串。CLI 使用 /v1/agy 的 manage_wait 操作，minutes 是整數。文字通道也可回傳 `[[WAIT:{"kind":"work","member":"墨知","minutes":30,"reason":"等待測試"}]]`。
+
+屋主從 live[room].schedules 讀取，timer_remaining 為本輪剩餘定時次數。透過 /v1/directory 的 discussion_schedule 傳 room、seq、member、id、action（wake、edit、cancel），edit 另傳整數 minutes。手動暫停期間不允許提前喚醒。

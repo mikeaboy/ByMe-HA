@@ -79,7 +79,7 @@ def manage(db, room, op, groups=False, owner=None, provider="agy"):
         db.execute("UPDATE round_reentry SET waiting=1,continued=1 WHERE member=?",(room,))
     else:
         db.execute("DELETE FROM round_reentry WHERE member=?",(room,))
-    db.execute("DELETE FROM group_turns WHERE member=?",(room,))
+    db.execute("DELETE FROM group_turns WHERE member=? AND (wait_for IS NULL OR ?)",(room,op!="agy_resume"))
     db.execute("DELETE FROM turn_results WHERE member=?",(room,))
     db.execute("DELETE FROM agy WHERE room=?",(room,))
     if op=="agy_revoke":
@@ -150,10 +150,10 @@ def exchange(store,secret,body,member_presence=None):
                           status='待命',changed=? WHERE room=?""",
                        (digest(token),floor,floor,now,now+30*86400,now,key))
             return dict(token=token,groups=bool(row["groups_enabled"]))
-        if op not in ("claim","beat","reply","fail","stop","history"):raise ValueError()
+        if op not in ("claim","beat","reply","fail","stop","history","manage_wait"):raise ValueError()
         if op=="stop":
             db.execute("UPDATE round_reentry SET waiting=1 WHERE member=?",(key,))
-            db.execute("DELETE FROM group_turns WHERE member=?",(key,))
+            db.execute("DELETE FROM group_turns WHERE member=? AND wait_for IS NULL",(key,))
             finish(db,key,"已停止",now)
             db.execute("UPDATE agy SET digest=NULL,seen=0,expires=0 WHERE room=?",(key,))
             return {"ok":True}
@@ -165,6 +165,13 @@ def exchange(store,secret,body,member_presence=None):
                 db.execute("UPDATE cli_progress SET phase=? WHERE room=?",(phase,key))
             return {"ok":True}
         from . import group_turns as turns
+        if op=="manage_wait":
+            action=body.get("action")
+            mid=body.get("id","")
+            if action=="create" and (not row["event"] or row["event"]!=mid):return {"ok":False}
+            value=turns.self_wait(db,key,mid,action,body.get("kind"),body.get("minutes",0),body.get("member",""),body.get("reason",""))
+            if value and action=="create":finish(db,key,"等待中",now)
+            return {"ok":value is not None,"result":value}
         if op=="history":
             mid=body.get("id")
             return {"history":turns.history(db,key,mid) if isinstance(mid,str) else None}
