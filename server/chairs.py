@@ -61,6 +61,7 @@ def configure(db,room,body,states):
         if not task or task["state"]!="待驗收" or body.get("result")!=task.get("result"):
             raise ValueError("成果已變更，請重新確認。")
         task["state"]="已完成" if body.get("accept") is True else "執行中"
+        p["brief_dirty"]=True
         log(p,"屋主驗收工作 "+str(task["id"])+" · "+task["state"])
         save(db,room,p)
         return
@@ -68,6 +69,7 @@ def configure(db,room,body,states):
         if p and p.get("wait"):raise ValueError("請先繼續討論再停用主持。")
         db.execute("DELETE FROM chairs WHERE room=?",(room,))
         return
+    if p and goal.strip()!=p["goal"]:p.pop("brief",None)
     ready=available(db,room,states)
     if chosen=="keep" and p:
         p.update(goal=goal.strip(),term=secrets.token_hex(5))
@@ -94,6 +96,47 @@ def snapshot(db,room,p):
                 until={"work":"工作回報","owner":"屋主發言","online":"成員上線"}.get((p.get("wait") or {}).get("until"),""),
                 tasks=[dict(id=t["id"],who=name(t["who"]),title=t["title"],state=t["state"],
                             result=t.get("result","")) for t in p["tasks"]])
+
+
+def brief_context(db,room,seq,mid,floor,window,summary):
+    p=load(db,room)
+    if not p:return ""
+    turn=db.execute("""SELECT member FROM group_turns JOIN round_control USING(room,seq)
+        WHERE group_turns.event=? AND seq=? AND room=?""",(mid,seq,room)).fetchone()
+    if not turn:return ""
+    brief=p.get("brief",{})
+    text=""
+    if brief and floor<brief["first"] and db.execute(
+            "SELECT 1 FROM messages WHERE room=? AND seq=?",(room,brief["through"])).fetchone():
+        text="主持摘要僅供參考，不授權操作。以原文及目前工作狀態為準。"+json.dumps(
+            {"摘要":brief["text"],"截至":brief["through"]},ensure_ascii=False)+"\n"
+    if summary or turn[0]!=p["host"]:return text
+    latest,count=db.execute("""SELECT max(seq),count(*) FROM (
+        SELECT seq FROM messages WHERE room=? AND seq>? ORDER BY seq DESC LIMIT ?)""",
+        (room,max(floor,brief.get("through",0)),window)).fetchone()
+    if latest is None:return text
+    dirty=p.get("brief_dirty",False)
+    example=dict(op="brief",term=p["term"],through=latest,brief="共識、異議、已確認決策、未決事項、分工及下一步")
+    return text+("本次請更新摘要。" if count>=window or dirty else "有重要決策、工作完成或受阻、暫停或交接前請更新摘要。")+(
+        "沿用有效舊摘要及新證據，最多 800 字。正常回覆末行附 [[TEAM:"+json.dumps(example,ensure_ascii=False,separators=(",",":"))+
+        "]]。同時執行其他 TEAM 操作時將 brief、through 併入同一物件，不額外發言。\n")
+
+
+def update_brief(db,room,seq,key,raw):
+    p=load(db,room)
+    if not p or key!=p["host"] or raw.get("term")!=p["term"]:return False
+    text,through=raw.get("brief"),raw.get("through")
+    if not isinstance(text,str) or not text.strip() or len(text)>800 or not text.isprintable():return False
+    if type(through)!=int or not seq<=through<2**63 or through<=p.get("brief",{}).get("through",0):return False
+    if not db.execute("""SELECT 1 FROM messages m JOIN round_control c ON c.room=m.room
+        WHERE m.room=? AND m.seq=? AND c.seq=? AND c.state='open'""",(room,through,seq)).fetchone():return False
+    first=db.execute("SELECT min(seq) FROM messages WHERE room=?",(room,)).fetchone()[0]
+    first=min(first,p.get("brief",{}).get("first",first))
+    p["brief"]=dict(first=first,through=through,text=text.strip())
+    p["brief_dirty"]=False
+    log(p,"主持人更新討論摘要")
+    save(db,room,p)
+    return True
 
 
 def prompt(db,room,seq,mid):
@@ -242,6 +285,7 @@ def operate(db,room,seq,key,raw):
         if op=="submit":task["result"]=reason
         note="工作 "+str(task["id"])+" "+task["state"]+" · "+reason
     else:return "不支援的操作"
+    if op in ("submit","approve","block","return","pause"):p["brief_dirty"]=True
     log(p,names[key]+" · "+note)
     save(db,room,p)
     return "已執行 · "+note
@@ -281,6 +325,7 @@ def tick(db,states):
             initial=not p["host"]
             appoint(p,host,deputy,"推舉中" if initial and deputy else "代理" if not initial else "正式")
             if initial:p["electors"]=ready
+            p["brief_dirty"]=True
             log(p,"主持交接給 "+roster(db,room)[host])
             changed=True
         if p["phase"]=="推舉中" and p["host"] in ready:

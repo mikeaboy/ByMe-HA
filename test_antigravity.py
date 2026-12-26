@@ -1406,7 +1406,7 @@ class ChairTests(unittest.TestCase):
             mid=self.db.execute("SELECT event FROM group_turns WHERE member=?",(key,)).fetchone()[0]
             body=group_turns.context(self.db,self.room,0,self.round_id,"A",mid)
             self.assertLess(len(body),8000)
-            self.assertEqual(body.count("討論"*100),6)
+            self.assertEqual(body.count("討論"*100),4)
             self.assertIn("僅附近期對話",body)
             self.assertIn("完成短片",body)
             self.assertIn('"hi"',body)
@@ -1478,3 +1478,47 @@ class ChairTests(unittest.TestCase):
         follow=self.post(self.tokens[self.key])
         self.assertIn("核對"*2200,follow["text"])
         self.assertIn('"hi"',follow["text"])
+
+    def test_brief_with_assignment_and_restart(self):
+        from server import chairs
+        self.setup_team()
+        self.do(self.key,"assign",member="B",brief="決定先試音",through=self.round_id)
+        with closing(sqlite3.connect(self.path)) as reopened:
+            p=chairs.load(reopened,self.room)
+            self.assertEqual(p["brief"]["text"],"決定先試音")
+            self.assertEqual(p["tasks"][0]["who"],self.other)
+        mid=self.db.execute("SELECT event FROM group_turns WHERE member=?",(self.other,)).fetchone()[0]
+        self.assertIn("決定先試音",chairs.brief_context(self.db,self.room,self.round_id,mid,0,4,False))
+        self.assertNotIn("決定先試音",chairs.brief_context(self.db,self.room,self.round_id,mid,self.round_id,4,False))
+        with self.db:
+            raw=dict(term=self.term,brief="不可取代",through=self.round_id)
+            for key in (self.key,self.other):
+                self.assertFalse(chairs.update_brief(self.db,self.room,self.round_id,key,raw))
+            chairs.tick(self.db,{self.other:"online"})
+            with patch("time.time",return_value=time.time()+62):
+                chairs.tick(self.db,{self.other:"online"})
+        self.assertIn("決定先試音",chairs.brief_context(self.db,self.room,self.round_id,mid,0,4,False))
+        self.d.change(dict(op="chair_config",room=self.room,term=self.project()["term"],goal="新目標",host="keep"))
+        self.assertNotIn("brief",chairs.load(self.db,self.room))
+
+    def test_quiet_member_and_window(self):
+        self.setup_team()
+        mid=self.db.execute("SELECT event FROM group_turns WHERE member=?",(self.key,)).fetchone()[0]
+        def transcript():
+            return group_turns.context(self.db,self.room,0,self.round_id,"A",mid)
+        with self.db:
+            for i in range(12):
+                speaker="A" if i<2 else "B"
+                body=["請保留異議","收到"][i] if i<2 else "連續發言"+str(i)
+                seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?)",
+                    ("event"+str(i),self.room,body)).lastrowid
+                self.db.execute("INSERT INTO group_posts VALUES(?,?)",(seq,speaker))
+                self.db.execute("INSERT INTO group_sources VALUES(?,?)",(seq,self.round_id))
+        text=transcript()
+        self.assertEqual(text.count("連續發言"),4)
+        self.assertEqual(text.count("請保留異議"),1)
+        self.assertNotIn('"收到"',text)
+        third=self.card("C")
+        with self.db:
+            self.db.execute("UPDATE discussions SET participants=?",(json.dumps([self.key,self.other,third]),))
+        self.assertEqual(transcript().count("連續發言"),6)
