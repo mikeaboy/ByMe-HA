@@ -82,7 +82,7 @@ class Members:
             return "一次性啟用碼（1 小時內使用，請私下交付） "+ticket
 
     def login(self, name, password, ticket=""):
-        if not 12 <= len(password) <= 128 or not _login.acquire(False):
+        if not 8 <= len(password) <= 128 or not _login.acquire(False):
             return None
         try:
             with self.transaction() as db:

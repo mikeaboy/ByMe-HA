@@ -28,6 +28,22 @@ class MemberTests(unittest.TestCase):
         self.assertTrue(token)
         return token
 
+    def test_password_bounds(self):
+        code = self.m.manage("owner","A").split()[-1]
+        self.assertIsNone(self.m.login("A","a"*7,code))
+        self.assertIsNone(self.m.login("A","a"*129,code))
+        self.assertTrue(self.m.login("A","a"*8,code))
+        self.assertTrue(self.m.login("A","a"*8))
+        self.add("family","B")
+        bid = next(row[0] for row in self.m.roster() if row[1]=="B")
+        code = self.m.manage("reset",bid).split()[-1]
+        self.assertIsNone(self.m.login("B","b"*7,code))
+        self.assertTrue(self.m.login("B","b"*8,code))
+        self.assertTrue(self.m.login("B","b"*8))
+        self.assertTrue(self.m.login("B","b"*128,self.m.manage("reset",bid).split()[-1]))
+        page = (Path(__file__).parent/"server/web/members.html").read_text()
+        self.assertIn('minlength="8" maxlength="128"',page)
+
     def test_bootstrap_and_device_separation(self):
         old = self.devices.redeem(self.devices.invite())["token"]
         with self.assertRaises(ValueError):
