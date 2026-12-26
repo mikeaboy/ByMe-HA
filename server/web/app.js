@@ -348,6 +348,7 @@ async function pull(){
   rows.push(...value);more=value.length===100;
  }
  if(gen!==generation)return;
+ const view=room?chatView():null;
  const changed=(!healthy&&room&&!!d.cards[room])||!!directory.readonly!==!!d.readonly||(room&&!isGroup(room)&&(
   !!directory.chat_only?.includes(room)!==!!d.chat_only?.includes(room)||
   (directory.presence?.[room]==='online')!==(d.presence?.[room]==='online')));lastPull=Date.now();
@@ -368,6 +369,7 @@ async function pull(){
   renderChat();
  }else renderList();
  signal();
+ if(view&&room===view.room)restoreChatView(view);
 }
 async function sync(force=false){
  if(!connected)return;
@@ -977,7 +979,7 @@ function openRoom(k,restoring=false){
     if(room===k){if(input.isConnected){input.value='';refreshFile()}else openRoom(k)}
    }
    await sync(true);
-   if(room===k)main.scrollTop=main.scrollHeight;
+
   }catch(e){if(e.message.includes('住戶未連線')){toast(e.message);sync()}else toast('未確認送達，請保留原文重試。'+e.message)}
   finally{sending=false;setTimeout(()=>{if(room===k)send.disabled=!input.value.trim()&&!files.has(k)},0)}
  },'send','send');
@@ -994,22 +996,60 @@ function chatMessage(m){
  content.prepend(el('strong','sender',speaker));
  return content;
 }
+// scrollHeight and clientHeight are rounded, scrollTop can be fractional.
+function atBottom(){
+ return main.scrollHeight-main.clientHeight-main.scrollTop<=1;
+}
+function chatView(){
+ return {room,follow:atBottom(),scroll:main.scrollTop,top:main.getBoundingClientRect().top};
+}
+function restoreChatView(view){
+ const offset=main.getBoundingClientRect().top-view.top;
+ const target=view.follow?main.scrollHeight:view.scroll+offset;
+ if(view.follow||Math.abs(main.scrollTop-target)>0.5)main.scrollTop=target;
+ updateBottomButton();
+}
+const toBottom=button('↓ 回到底部',()=>{
+ main.scrollTop=main.scrollHeight;updateBottomButton();
+},'to-bottom');
+function updateBottomButton(){
+ toBottom.hidden=!room||atBottom();
+}
+main.addEventListener('scroll',updateBottomButton,{passive:true});
 function renderChat(){
  const section=$('main section'),rows=messages.filter(m=>m.room===room);
  const end=rows.at(-1)?.seq||0;
  const tag=room+':'+end+':'+rows.length;
  if(!document.hidden&&!sheet.open&&end){reads.set(room,end);saveRead(room)}
+ if(toBottom.parentNode!==foot)foot.append(toBottom);
  if(signature===tag)return;
- const bottom=!signature||main.scrollHeight-main.scrollTop-main.clientHeight<90;
- signature=tag;section.replaceChildren();
+ const follow=!signature||atBottom();
+ const old=section.chatRows||[];
+ const append=old.length>0&&rows.length>=old.length&&old.every((row,i)=>row===rows[i]);
+ signature=tag;
+ if(!append)section.replaceChildren();
+ section.chatRows=rows;
  if(!rows.length)section.append(empty('開始和'+name(room)+'聊天',isGroup(room)?'點上方名稱查看群組成員':'傳送第一則訊息'));
- let day='';
- for(const m of rows){
+ let day=append?section.lastDay:'';
+ for(const m of append?rows.slice(old.length):rows){
   if(m.at&&date(m.at)!==day){day=date(m.at);section.append(div('day',day===today()?'今天':day))}
   const bubble=div('bubble'+(mine(m)?' mine':''),chatMessage(m),el('time','',clock(m.at)));
   bubble.dataset.seq=String(m.seq);section.append(bubble);
  }
- if(bottom)main.scrollTop=main.scrollHeight;
+ section.lastDay=day;
+ if(follow)main.scrollTop=main.scrollHeight;
+ updateBottomButton();
+ section.previousHeight=section.offsetHeight;
+ if(!section.observeChat&&typeof ResizeObserver!=='undefined'){
+  section.observeChat=new ResizeObserver(()=>{
+   if(!section.isConnected){section.observeChat.disconnect();return}
+   const growth=section.offsetHeight-section.previousHeight;
+   section.previousHeight=section.offsetHeight;
+   if(growth>0&&main.scrollHeight-main.clientHeight-main.scrollTop-growth<=1)main.scrollTop=main.scrollHeight;
+   updateBottomButton();
+  });
+  section.observeChat.observe(section);
+ }
 }
 let stream=null,streamReady=false,reconnect=null,delay=1000,lastPull=0;
 function stopStream(){
@@ -1070,9 +1110,9 @@ async function restore(){
 // iOS leaves the layout viewport behind the keyboard.
 function fitKeyboard(){
  if(window.visualViewport && CSS.supports('height','100dvh')){
-  const v=window.visualViewport;
+  const v=window.visualViewport,follow=room&&atBottom();
   document.body.style.height=(v.scale===1?Math.round(v.height)+'px':'100dvh');
-  if(room&&document.activeElement===$('footer textarea'))main.scrollTop=main.scrollHeight;
+  if(follow)main.scrollTop=main.scrollHeight;
  }
 }
 window.visualViewport?.addEventListener('resize',fitKeyboard);

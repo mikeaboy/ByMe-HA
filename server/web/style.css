@@ -151,3 +151,7 @@ dialog .member .danger{width:auto;flex:none;padding:0 15px;margin:0}dialog .memb
 .mine .message-ref{color:inherit}
 .ref-target{outline:3px solid #e5a329;outline-offset:2px;border-radius:6px;scroll-margin-block:14px}
 .ref-line.ref-target{background:#ffe3a44d}
+
+.chat footer{position:relative}
+.chat .to-bottom{position:absolute;right:14px;bottom:calc(100% + 10px);z-index:1;padding:6px 14px;border-radius:24px;background:var(--teal);color:white;font-size:14px;box-shadow:0 2px 8px #16333328}
+.chat .to-bottom[hidden]{display:none}
