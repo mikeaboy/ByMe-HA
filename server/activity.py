@@ -113,13 +113,13 @@ def live(links,states):
     for room,key,status in read(links.store,"SELECT room,member,status FROM turn_results WHERE ended>?",(now-30,)):
         if key in links.directory.rooms:
             detail.setdefault(room,[]).append(links.directory.rooms[key]+" "+status)
-    for room,key in read(links.store,"SELECT room,member FROM group_turns JOIN discussions USING(room,seq) WHERE deadline IS NULL ORDER BY n"):
+    for room,key,returning in read(links.store,"SELECT room,member,rejoined FROM group_turns JOIN discussions USING(room,seq) WHERE deadline IS NULL ORDER BY n"):
         if key in links.directory.rooms:
-            label=links.directory.rooms[key]+" 派送中"
+            label=links.directory.rooms[key]+(" 重新加入討論中" if returning else " 派送中")
             if label not in detail.setdefault(room,[]):detail[room].append(label)
     from . import agy
-    for room,key,event,deadline,cli,active,changed,phase,paired,expires,seen in read(links.store,
-            """SELECT t.room,t.member,t.event,t.deadline,a.room,a.event,a.changed,p.phase,a.paired,a.expires,a.seen
+    for room,key,event,deadline,cli,active,changed,phase,paired,expires,seen,returning in read(links.store,
+            """SELECT t.room,t.member,t.event,t.deadline,a.room,a.event,a.changed,p.phase,a.paired,a.expires,a.seen,t.rejoined
                FROM group_turns t JOIN discussions d USING(room,seq)
                LEFT JOIN agy a ON a.room=t.member LEFT JOIN cli_progress p ON p.room=t.member
                WHERE t.deadline>? ORDER BY t.n""",(now,)):
@@ -135,6 +135,7 @@ def live(links,states):
             action=current(links.links[key],now,event)
         else:
             continue
+        if returning:action["label"]="重新加入討論 · "+action["label"]
         if room in result:
             detail.setdefault(room,[]).append(links.directory.rooms[key]+" "+action["label"])
         else:

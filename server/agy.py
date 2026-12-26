@@ -75,6 +75,10 @@ def manage(db, room, op, groups=False, owner=None, provider="agy"):
                 (d.owner=? OR (d.owner IS NULL AND a.status='已停止' AND a.paired=1))""",
                 (room,owner)).fetchone():
             raise ValueError("已撤銷或改由另一台裝置管理")
+    if op=="agy_resume":
+        db.execute("UPDATE round_reentry SET waiting=1,continued=1 WHERE member=?",(room,))
+    else:
+        db.execute("DELETE FROM round_reentry WHERE member=?",(room,))
     db.execute("DELETE FROM group_turns WHERE member=?",(room,))
     db.execute("DELETE FROM turn_results WHERE member=?",(room,))
     db.execute("DELETE FROM agy WHERE room=?",(room,))
@@ -148,6 +152,7 @@ def exchange(store,secret,body,member_presence=None):
             return dict(token=token,groups=bool(row["groups_enabled"]))
         if op not in ("claim","beat","reply","fail","stop"):raise ValueError()
         if op=="stop":
+            db.execute("UPDATE round_reentry SET waiting=1 WHERE member=?",(key,))
             db.execute("DELETE FROM group_turns WHERE member=?",(key,))
             finish(db,key,"已停止",now)
             db.execute("UPDATE agy SET digest=NULL,seen=0,expires=0 WHERE room=?",(key,))

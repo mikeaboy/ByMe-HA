@@ -137,6 +137,7 @@ class Subscriptions:
                 db.execute("UPDATE assignments SET state='cancelled',note='通道已撤銷',updated=? WHERE room=? AND state NOT IN ('done','failed','cancelled')",(time.time(),room))
                 db.execute("DELETE FROM turn_results WHERE member=?",(room,))
                 db.execute("DELETE FROM group_turns WHERE member=?",(room,))
+                db.execute("DELETE FROM round_reentry WHERE member=?",(room,))
                 db.execute("DELETE FROM private_links WHERE room=?",(room,))
             self.pending.pop(room,None)
             self.links.pop(room)

@@ -225,6 +225,8 @@ class Directory:
                 if current:
                     total=cap if cap is not None else 5*len(json.loads(current[1]))
                     db.execute("UPDATE discussions SET cap=? WHERE room=?",(total,room))
+                    if total<=current[0]:
+                        db.execute("DELETE FROM round_reentry WHERE room=?",(room,))
                     if total==0:
                         db.execute("DELETE FROM group_turns WHERE room=?",(room,))
                         db.execute("DELETE FROM previous_rounds WHERE room=?",(room,))
@@ -302,6 +304,7 @@ class Directory:
                     self.group_notice(db,room,"你將「"+who+"」移出群組")
                     db.execute("DELETE FROM join_points WHERE room=? AND member=?",(room,member))
                     if self.links:
+                        db.execute("DELETE FROM round_reentry WHERE room=? AND member=?",(room,member))
                         db.execute("DELETE FROM group_turns WHERE room=? AND member=?",(room,member))
                         db.execute("DELETE FROM turn_results WHERE room=? AND member=?",(room,member))
                         current=db.execute("SELECT participants FROM discussions WHERE room=?",(room,)).fetchone()

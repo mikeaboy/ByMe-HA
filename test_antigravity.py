@@ -200,6 +200,205 @@ class TestAgy(unittest.TestCase):
         self.assertIn("額度不足",str(live))
         self.assertEqual(live["round_counts"],{})
 
+    def reconnect(self):
+        with self.db:
+            group_turns.reconnect(self.db,self.links.presence())
+        for job in group_turns.ready_jobs(self.db):
+            group_turns.advance(self.links,job)
+
+    def test_return_to_quiet_round(self):
+        a,b=self.pair(groups=True),self.pair(self.other,groups=True)
+        with self.db:
+            self.db.execute("UPDATE agy SET seen=0 WHERE room=?",(self.other,))
+            seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES('hi','group:room','question')").lastrowid
+            group_turns.enqueue(self.db,"group:room",seq,{self.key})
+        self.reconnect()
+        first=self.post(a)
+        self.post(a,"reply",id=first["id"],text="latest")
+        self.assertFalse(group_turns.ready_jobs(self.db))
+        self.post(b,"beat")
+        self.reconnect()
+        self.reconnect()
+        job=self.post(b)
+        self.assertIn("重新加入討論",str(self.d.snapshot()["live"]["group:room"]))
+        self.assertIn("latest",job["text"])
+        self.assertIn("重新上線",job["text"])
+        self.assertEqual(self.db.execute("SELECT cap,used FROM discussions").fetchone(),(5,1))
+        self.assertTrue(self.post(b,"reply",id=job["id"],text="back")["ok"])
+        self.assertEqual(self.db.execute("SELECT cap,used FROM discussions").fetchone(),(5,2))
+        with self.db:self.db.execute("UPDATE agy SET seen=0 WHERE room=?",(self.other,))
+        self.reconnect()
+        self.post(b,"beat")
+        self.reconnect()
+        self.assertEqual(self.post(b),{})
+
+    def test_desktop_resume_current_round_only(self):
+        def connect(op):
+            with self.db:
+                code=agy.manage(self.db,self.key,op,owner="same-device")["code"]
+            return self.post(code,"pair")["token"]
+        a=connect("agy_bind")
+        self.message("old question","group:room")
+        self.post(a,"stop")
+        self.message("private-secret")
+        with self.db:
+            self.db.execute("INSERT INTO group_limits VALUES('group:room',4)")
+            seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES('hi','group:room','latest question')").lastrowid
+            group_turns.enqueue(self.db,"group:room",seq,set())
+        a=connect("agy_resume")
+        self.reconnect()
+        job=self.post(a)
+        self.assertIn("latest question",job["text"])
+        self.assertNotIn("old question",job["text"])
+        self.assertNotIn("private-secret",job["text"])
+        self.assertTrue(self.post(a,"reply",id=job["id"],text="ready")["ok"])
+        a=connect("agy_resume")
+        self.reconnect()
+        self.assertEqual(self.post(a),{})
+
+    def test_no_return_after_removal_or_pause(self):
+        a=self.pair(groups=True)
+        b=self.pair(self.other,groups=True)
+        key=self.d.change(dict(op="group",name="Test",members=[self.key,self.other]))["room"]
+        with self.db:
+            for room in (key,"group:room"):
+                seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,'test')",(room,room)).lastrowid
+                group_turns.enqueue(self.db,room,seq,{self.other})
+        self.d.change(dict(op="group_remove",room=key,member=self.key))
+        self.d.change(dict(op="group_add",room=key,member=self.key))
+        self.d.change(dict(op="group_limit",room="group:room",limit=0))
+        self.reconnect()
+        self.assertEqual(self.post(a),{})
+
+    def test_mcp_rejoin_dispatch_once(self):
+        from server import mcp
+        from dataclasses import replace
+        events=[]
+        def transport(url,body,headers):
+            events.append(json.loads(body)["data"]["id"])
+            return 202,b""
+        with patch("threading.Thread.start"):
+            self.d.change(dict(op="setup_subscription",room=self.key))
+        link=self.links.links[self.key]
+        self.addCleanup(link.guard.close)
+        self.links.links[self.key]=replace(link,transport=transport)
+        link.guard.grant={"end":time.time()+3600}
+        probe=mcp.Probe(link.path,transport,link.archive)
+        self.addCleanup(probe.db.close)
+        with self.db:
+            self.db.execute("UPDATE private_links SET floor=0 WHERE room=?",(self.key,))
+            self.db.execute("INSERT INTO group_limits VALUES('group:room',3)")
+            seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES('m','group:room','hello')").lastrowid
+            group_turns.enqueue(self.db,"group:room",seq,set())
+        self.reconnect()
+        self.assertFalse(events)
+        with probe.db:
+            probe.db.execute("INSERT INTO subs VALUES(?,?,?,?)",("https://example.openai.com/test","abc",b"x"*32,time.time()+3600))
+        self.reconnect()
+        self.reconnect()
+        self.assertEqual(len(events),1)
+        self.assertIn("hello",group_turns.refresh(self.path,self.key,events[0]))
+        probe.store,probe.room,probe.guard=self.path,self.key,link.guard
+        read=probe.rpc("tools/call",dict(name="read_message",arguments=dict(id=events[0])))
+        self.assertFalse(read.get("isError"))
+        reply=probe.rpc("tools/call",dict(name="send_message",arguments=dict(reply_to=events[0],text="back")))
+        self.assertFalse(reply.get("isError"))
+        self.assertEqual(self.db.execute("SELECT used FROM discussions").fetchone()[0],1)
+
+    def test_return_after_server_restart_newest_only(self):
+        self.pair(groups=True)
+        b=self.pair(self.other,groups=True)
+        with self.db:
+            for name in ("one","two"):
+                seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES(?,'group:room',?)",(name,name+"-topic")).lastrowid
+                group_turns.enqueue(self.db,"group:room",seq,{self.key})
+        with closing(sqlite3.connect(self.path)) as reopened,reopened:
+            group_turns.install(reopened)
+            group_turns.reconnect(reopened,self.links.presence())
+        self.reconnect()
+        job=self.post(b)
+        self.assertIn("two-topic",job["text"])
+        self.assertNotIn("one-topic",job["text"])
+        self.assertEqual(self.post(b),{})
+
+    def test_reconnect_does_not_extend_limit(self):
+        a=self.pair(groups=True)
+        b=self.pair(self.other,groups=True)
+        with self.db:
+            self.db.execute("INSERT INTO group_limits VALUES('group:room',1)")
+            seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES('q','group:room','test')").lastrowid
+            group_turns.enqueue(self.db,"group:room",seq,{self.key})
+        group_turns.advance(self.links,group_turns.ready_jobs(self.db)[0])
+        job=self.post(a)
+        self.post(a,"reply",id=job["id"],text="last")
+        self.reconnect()
+        self.assertEqual(self.post(b),{})
+        self.assertEqual(self.db.execute("SELECT used,cap FROM discussions").fetchone(),(1,1))
+
+    def test_rebind_does_not_inherit_group_context(self):
+        self.pair(groups=True)
+        self.pair(self.other,groups=True)
+        with self.db:
+            seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES('q','group:room','before')").lastrowid
+            group_turns.enqueue(self.db,"group:room",seq,{self.key})
+        b=self.pair(self.other,groups=True)
+        self.reconnect()
+        self.assertEqual(self.post(b),{})
+
+    def test_mcp_same_callback_recovery(self):
+        import base64
+        from server import mcp
+        with patch("threading.Thread.start"):
+            self.d.change(dict(op="setup_subscription",room=self.key))
+        link=self.links.links[self.key]
+        self.addCleanup(link.guard.close)
+        def verify(url,body,headers):
+            return 200,json.dumps({"challenge":json.loads(body)["challenge"]}).encode()
+        probe=mcp.Probe(link.path,verify,link.archive)
+        self.addCleanup(probe.db.close)
+        probe.store,probe.room=self.path,self.key
+        url="https://example.openai.com/test"
+        def subscribe(secret):
+            with patch.object(mcp,"destination"):
+                probe.rpc("events/subscribe",dict(name=mcp.EVENT,arguments={"room":"private"},
+                    delivery=dict(mode="webhook",url=url,secret="whsec_"+base64.b64encode(secret).decode())))
+        subscribe(b"x"*32)
+        with self.db:
+            self.db.execute("INSERT INTO group_limits VALUES('group:room',3)")
+            seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES('q','group:room','question')").lastrowid
+            group_turns.enqueue(self.db,"group:room",seq,{self.key})
+        with probe.db:probe.db.execute("UPDATE subs SET expires=0")
+        subscribe(b"x"*32)
+        with self.db:group_turns.reconnect(self.db,{self.key:"online"})
+        mid=self.db.execute("SELECT event FROM group_turns WHERE member=?",(self.key,)).fetchone()[0]
+        self.assertIn("question",group_turns.refresh(self.path,self.key,mid))
+        with probe.db:probe.db.execute("UPDATE subs SET expires=0")
+        subscribe(b"z"*32)
+        self.assertIsNone(group_turns.refresh(self.path,self.key,mid))
+        self.assertIsNone(self.db.execute("SELECT 1 FROM round_reentry WHERE member=?",(self.key,)).fetchone())
+
+    def test_automatic_worker_without_new_message(self):
+        self.pair(groups=True)
+        b=self.pair(self.other,groups=True)
+        with self.db:
+            self.db.execute("UPDATE agy SET seen=0 WHERE room=?",(self.other,))
+            seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES('q','group:room','hello')").lastrowid
+            group_turns.enqueue(self.db,"group:room",seq,{self.key})
+        thread=Thread(target=group_turns.run,args=(self.links,),daemon=True)
+        thread.start()
+        try:
+            self.post(b,"beat")
+            end=time.monotonic()+6
+            while time.monotonic()<end:
+                job=self.post(b)
+                if job:break
+                time.sleep(.1)
+            self.assertIn("重新上線",job["text"])
+            self.assertEqual(self.db.execute("SELECT used FROM discussions").fetchone()[0],0)
+        finally:
+            self.links.stop.set()
+            thread.join(3)
+
     def test_group_followup_limit(self):
         a=self.pair(groups=True)
         b=self.pair(self.other,groups=True)

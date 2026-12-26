@@ -272,6 +272,13 @@ class Probe:
                 if self.private and not refreshed:
                     # Establish a new delivery boundary before exposing the subscription.
                     with closing(sqlite3.connect(self.store)) as store, store:
+                        if store.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='round_reentry'").fetchone():
+                            # Only the same verified callback and signing secret can continue.
+                            if row and hmac.compare_digest(row[1],key):
+                                store.execute("UPDATE round_reentry SET waiting=1,continued=1 WHERE member=?",(self.room,))
+                            else:
+                                store.execute("DELETE FROM round_reentry WHERE member=?",(self.room,))
+                            store.execute("DELETE FROM group_turns WHERE member=?",(self.room,))
                         store.execute("UPDATE private_links SET floor=(SELECT coalesce(max(seq),0) FROM messages) WHERE room=?",(self.room,))
                 q("INSERT OR REPLACE INTO subs VALUES(?,?,?,?)",(url,sid,key,expires))
                 if refreshed:
