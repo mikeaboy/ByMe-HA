@@ -150,7 +150,7 @@ def exchange(store,secret,body,member_presence=None):
                           status='待命',changed=? WHERE room=?""",
                        (digest(token),floor,floor,now,now+30*86400,now,key))
             return dict(token=token,groups=bool(row["groups_enabled"]))
-        if op not in ("claim","beat","reply","fail","stop"):raise ValueError()
+        if op not in ("claim","beat","reply","fail","stop","history"):raise ValueError()
         if op=="stop":
             db.execute("UPDATE round_reentry SET waiting=1 WHERE member=?",(key,))
             db.execute("DELETE FROM group_turns WHERE member=?",(key,))
@@ -165,6 +165,9 @@ def exchange(store,secret,body,member_presence=None):
                 db.execute("UPDATE cli_progress SET phase=? WHERE room=?",(phase,key))
             return {"ok":True}
         from . import group_turns as turns
+        if op=="history":
+            mid=body.get("id")
+            return {"history":turns.history(db,key,mid) if isinstance(mid,str) else None}
         if op in ("reply","fail"):
             mid=row["event"]
             if not mid or mid!=body.get("id") or now>=row["deadline"]:return {"ok":False}
@@ -192,6 +195,12 @@ def exchange(store,secret,body,member_presence=None):
             else:
                 ok=bool(db.execute("SELECT 1 FROM messages WHERE room=? AND seq=?",(key,row["seq"])).fetchone())
                 if ok:db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?)",("reply:"+key+":"+mid,key,text))
+            if group and text.strip().startswith("[[WAIT:") and text.strip().endswith("]]"):
+                if not ok:
+                    db.execute("DELETE FROM group_turns WHERE event=?",(mid,))
+                    db.execute("INSERT OR REPLACE INTO turn_results VALUES(?,?,?,?,?)",(row["target"],row["seq"],key,"等待對象無效",now))
+                finish(db,key,"等待中" if ok else "等待對象無效",now)
+                return {"ok":ok,"waiting":ok}
             if ok and not (group and text.strip()=="[[PASS]]") and not body.get("notice"):
                 db.execute("UPDATE cli_progress SET replied=? WHERE room=?",(now,key))
             finish(db,key,"已回覆" if ok else "回合已結束",now)
@@ -217,6 +226,7 @@ def exchange(store,secret,body,member_presence=None):
             db.execute("UPDATE agy SET cursor=? WHERE room=?",(seq,key))
         elif row["groups_enabled"]:
             job=db.execute("""SELECT room,seq,event FROM group_turns WHERE member=? AND deadline>?
+                              AND NOT EXISTS(SELECT 1 FROM round_control c WHERE c.room=group_turns.room AND c.state='paused')
                               AND event NOT IN (SELECT event FROM agy WHERE event IS NOT NULL)
                               ORDER BY n LIMIT 1""",(key,now)).fetchone()
             if not job:return {}
@@ -228,9 +238,11 @@ def exchange(store,secret,body,member_presence=None):
             text,attachment=media.split(turns.context(db,target,active[3],seq,card["name"],mid,member_presence))
             db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(now+300,mid))
         else:return {}
+        long_work=target!=key and body.get("work_status") is True and turns.work_state(db,key,mid)
         db.execute("UPDATE cli_progress SET phase=NULL,issue=NULL WHERE room=?",(key,))
         db.execute("""UPDATE agy SET event=?,target=?,seq=?,deadline=?,status='處理中',changed=? WHERE room=?""",
-                   (mid,target,seq,now+300,now,key))
+                   (mid,target,seq,now+(1800 if long_work else 300),now,key))
         job=dict(id=mid,kind="direct" if target==key else "group",card=card,text=text)
+        if long_work:job["work_seconds"]=1800
         if attachment and body.get("attachments") is True:job["attachment"]=attachment
         return job

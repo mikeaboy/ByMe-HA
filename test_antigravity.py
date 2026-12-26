@@ -301,7 +301,13 @@ class TestAgy(unittest.TestCase):
         probe.store,probe.room,probe.guard=self.path,self.key,link.guard
         read=probe.rpc("tools/call",dict(name="read_message",arguments=dict(id=events[0])))
         self.assertFalse(read.get("isError"))
+        start=probe.rpc("tools/call",dict(name="group_work",arguments=dict(id=events[0],state="working",member="")))
+        self.assertFalse(start.get("isError"))
         reply=probe.rpc("tools/call",dict(name="send_message",arguments=dict(reply_to=events[0],text="back")))
+        history=probe.rpc("tools/call",dict(name="read_group_history",arguments=dict(id=events[0])))
+        self.assertIn("back",history["content"][0]["text"])
+        again=probe.rpc("tools/call",dict(name="read_message",arguments=dict(id=events[0])))
+        self.assertFalse(json.loads(again["content"][0]["text"])["reply_allowed"])
         self.assertFalse(reply.get("isError"))
         self.assertEqual(self.db.execute("SELECT used FROM discussions").fetchone()[0],1)
 
@@ -421,6 +427,72 @@ class TestAgy(unittest.TestCase):
 
     def action(self,op):
         self.d.change(dict(op="discussion_"+op,room=self.room,seq=self.round_id))
+
+    def wait_pair(self):
+        self.start_round(5,False)
+        a,b=self.tokens[self.key],self.tokens[self.other]
+        work=self.post(a,work_status=True)
+        self.assertEqual(work["work_seconds"],1800)
+        job=self.post(b,work_status=True)
+        self.assertIn('"working_members": ["A"]',job["text"])
+        self.assertTrue(self.post(b,"reply",id=job["id"],text="[[WAIT:A]]")["waiting"])
+        self.tick()
+        self.assertFalse(self.post(b))
+        self.assertEqual(self.d.snapshot()["live"][self.room]["group_work"],{self.key:"工作中",self.other:"等待中"})
+        return a,b,work["id"]
+
+    def test_paused_work_survives_restart(self):
+        a,b,mid=self.wait_pair()
+        self.action("pause")
+        with closing(sqlite3.connect(self.path)) as reopened:group_turns.install(reopened)
+        with patch("time.time",return_value=time.time()+310):
+            self.assertTrue(self.post(a,"reply",id=mid,text="成果")["ok"])
+        self.tick()
+        self.assertFalse(self.post(b))
+        self.assertEqual(self.d.snapshot()["live"][self.room]["used"],1)
+        self.action("continue")
+        self.tick()
+        self.assertIn("成果",self.post(b)["text"])
+        self.tick()
+        self.assertFalse(self.post(b))
+
+    def test_wait_failure(self):
+        a,b,mid=self.wait_pair()
+        self.post(a,"fail",id=mid,reason="timeout")
+        self.tick()
+        self.assertIn("逾時",self.post(b)["text"])
+        self.assertEqual(self.d.snapshot()["live"][self.room]["used"],0)
+
+    def test_history_and_new_event_after_timeout(self):
+        self.start_round(5,False)
+        a,b=self.tokens[self.key],self.tokens[self.other]
+        job=self.post(a)
+        self.post(a,"fail",id=job["id"],reason="timeout")
+        self.answer(self.other,"同伴新發言")
+        self.tick()
+        self.assertIn("同伴新發言",self.post(a,"history",id=job["id"])["history"])
+        self.assertFalse(self.post(b,"history",id=job["id"])["history"])
+        self.assertIn("同伴新發言",self.post(a)["text"])
+        self.action("end")
+        self.assertIn("同伴新發言",self.post(a,"history",id=job["id"])["history"])
+        self.d.change(dict(op="agy_revoke",room=self.key))
+        self.assertIsNone(group_turns.history(self.db,self.key,job["id"]))
+
+    def test_pause_blocks_unclaimed(self):
+        self.start_round(5,False)
+        self.action("pause")
+        self.assertFalse(self.post(self.tokens[self.key]))
+        self.message("new",self.room)
+        self.assertFalse(group_turns.ready_jobs(self.db))
+        self.assertEqual(self.d.snapshot()["live"][self.room]["discussion_state"],"paused")
+
+    def test_no_wait_cycle(self):
+        a,b,mid=self.wait_pair()
+        self.assertFalse(group_turns.work_state(self.db,self.key,mid,"B"))
+        self.assertFalse(group_turns.work_state(self.db,self.key,mid,"A"))
+        self.action("end")
+        self.tick()
+        self.assertFalse(self.post(b))
 
     def test_summary_within_cap(self):
         self.start_round()

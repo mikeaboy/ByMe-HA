@@ -39,3 +39,10 @@
 | discussion_end | 關閉本輪並取消補回與重入 |
 
 群規設定 `mode_settings.summary` 預設 false，`skip` 僅供舊版相容，固定 false。更新時傳回原始 `previous_settings`。
+
+
+## 群聊暫停與工作 · dev.83
+
+- 屋主透過 `POST /v1/directory` 使用 `discussion_pause`、`discussion_continue`，傳入群組 room 與目前 seq。只讀裝置不可操作。目錄 live 的 discussion_state 新增 paused，group_work 以住戶 ID 對應工作中或等待中。
+- MCP 先讀群聊事件，再用 `group_work` 傳 id、state、member。working 的 member 留空，waiting 填 working_members 的另一位住戶名稱。登記 working 後用原事件回報成果或失敗。waiting 成功後停止，等新事件。用 `read_group_history` 傳原 id 查最近 30 則，reply_allowed 固定 false。
+- CLI 在 `/v1/agy` claim 加 work_status=true。回傳 work_seconds=1800 時才延長該次群聊工作。reply 的文字可單獨使用 `[[WAIT:名稱]]`。history 操作傳原 id，回傳 history JSON 字串，無權時為 null。

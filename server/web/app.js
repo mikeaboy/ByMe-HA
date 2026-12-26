@@ -294,7 +294,7 @@ async function pull(){
  if(room&&!directory.rooms[room]){sheet.close();go(tab);toast('聊天室已移除');return}
  if(room){
   const note=head.querySelector('.group-note');
-  if(note)note.textContent=groupNote(room);
+  if(note){note.textContent=groupNote(room);pauseControl(room)}
   const lamp=head.querySelector('.presence');
   if(lamp&&lamp.textContent!==residentState(room))lamp.replaceWith(presence(room));
   renderChat();
@@ -788,6 +788,23 @@ function roundStats(k,compact=false){
  if(compact&&rows.join('、').length>36)return ' · 本輪 '+rows.length+' 位（點群名查看）';
  return ' · 本輪 '+rows.join('、');
 }
+function pauseControl(k){
+ const current=directory.live?.[k],row=head.firstElementChild;
+ let toggle=row.querySelector('.pause-discussion');
+ if(directory.readonly||!current?.round_seq||!['open','paused'].includes(current.discussion_state)||current.used>=current.cap){
+  toggle?.remove();return;
+ }
+ const paused=current.discussion_state==='paused';
+ if(!toggle){
+  toggle=button('',async()=>{
+   const state=directory.live?.[k];
+   if(k!==room||!state)return;
+   await change({op:state.discussion_state==='paused'?'discussion_continue':'discussion_pause',room:k,seq:state.round_seq});
+  },'soft pause-discussion');
+  row.append(toggle);
+ }
+ toggle.textContent=paused?'繼續':'暫停';toggle.setAttribute('aria-label',toggle.textContent+'討論');
+}
 function groupNote(k){
  const n=(directory.groups[k]||[]).filter(id=>directory.presence?.[id]==='online'&&!directory.agy_private?.includes(id)).length;
  const state=directory.live?.[k]||{};
@@ -804,7 +821,7 @@ function openRoom(k,restoring=false){
  head.replaceChildren(div('flex',button('返回',back,'circle','back'),avatar(k,true),title,button('查看資料',details,'circle','info')));
  head.append(el('small','live-status'));
  signal();main.replaceChildren(el('section'));
- if(isGroup(k))head.append(el('small','group-note',groupNote(k)));
+ if(isGroup(k)){head.append(el('small','group-note',groupNote(k)));pauseControl(k)}
  if(directory.readonly){
   if(!isGroup(k))head.append(button('活動紀錄',journal,'subscription-help'));
   foot.replaceChildren(el('p','hint','此裝置僅供閱覽'));renderChat();return}

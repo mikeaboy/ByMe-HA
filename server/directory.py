@@ -187,7 +187,7 @@ class Directory:
                 self.links.disconnect(body["room"])
             if op in ("task_create","task_approve") and (not self.links or self.links.presence().get(body.get("room") if isinstance(body.get("room"),str) else "")!="online"):
                 raise ValueError("住戶尚未待命，請先確認訂閱。")
-            if op in ("discussion_continue","discussion_summary","discussion_end"):
+            if op in ("discussion_pause","discussion_continue","discussion_summary","discussion_end"):
                 from .group_turns import control
                 room,seq=body.get("room"),body.get("seq")
                 if not self.links or not isinstance(room,str) or room not in self.rooms or not room.startswith("group:") or type(seq) is not int or not 0<seq<2**63:
