@@ -595,6 +595,10 @@ function go(next,remember=false,restoring=false){
  const brand=div('flex brand',img(),'ByMe',div('grow'),el('small','signal'));
  const add=button('新增',newMenu,'circle new','add');add.hidden=humanOnly||!!directory.readonly;
  head.replaceChildren(brand,div('flex heading',el('h1','grow',tab),add));signal();
+ if(tab==='聊天'&&!humanOnly&&!directory.readonly){
+  const reviews=button('我的審核',myReviews,'soft');reviews.id='reviews';reviews.style.width='auto';reviews.style.minHeight='44px';
+  add.before(reviews);
+ }
  if(tab!=='我的'){
   const search=field('搜尋名稱或訊息',100);search.type='search';search.value=query;
   search.oninput=()=>{query=search.value;renderList()};
@@ -671,11 +675,15 @@ function item(k,last){
 function empty(text,desc){return div('empty',icon('chat'),el('strong','',text),el('p','',desc))}
 function renderList(){
  const section=$('main section');if(!section||room)return;
+ const reviewLabel='我的審核'+(directory.review_count?' · '+directory.review_count:'');
+ const reviews=$('#reviews');
+ if(reviews){reviews.hidden=humanOnly||!!directory.readonly;reviews.textContent=reviewLabel;reviews.setAttribute('aria-label',reviewLabel)}
  const tag=JSON.stringify([tab,filter,query,directory,messages.length,messages.at(-1)?.seq,messages.filter(m=>!human(m.room)).at(-1)?.seq,[...reads]]);
  if(signature===tag)return;signature=tag;section.replaceChildren();
  const total=names().reduce((n,k)=>n+unread(k),0);
  $('#list .badge')?.remove();if(total)$('#list').append(el('span','badge',String(total)));
  if(tab==='我的'){
+  if(!humanOnly&&!directory.readonly)section.append(button(reviewLabel,myReviews,'soft'));
   const account=directory.account;
   if(account)section.append(button('產生其他裝置登入碼',async()=>{
    const {code}=await accountAPI('code');
@@ -951,6 +959,48 @@ function groupForm(){
  title.oninput=count;count();
  box('發起群聊',title,config.panel,limit,el('p','caption','群規 · 選填，之後可修改'),area,el('p','hint','至少選一位住戶。其他住戶不會加入，已配對的個人裝置會同步此群組。'),list,submit);
 }
+async function myReviews(){
+ if(humanOnly||directory.readonly)return;
+ const loading=el('p','hint','正在讀取待辦…');
+ box('我的審核',loading);
+ const {value}=await api('directory',{op:'reviews'});
+ if(!sheet.open||!loading.isConnected)return;
+ const rows=[];
+ function item(k,kind,who,title,body,actions=[]){
+  const label=value.rooms[k]===who?who:value.rooms[k]+' · '+who;
+  const detail=()=>{
+   const controls=actions.map(([text,data])=>button(text,()=>{
+    const warning=data.op==='task_cancel'?'已執行的操作可能無法停止。':data.op==='task_approve'?'外部工具仍可能要求確認。':'';
+    const submit=button('確認'+text,async()=>{
+     try{await change(data)}
+     catch(e){
+      if(sheet.open&&submit.isConnected)box('請重新核對狀態',el('p','hint',e.message),button('重新整理',myReviews,'soft'));
+      return;
+     }
+     if(sheet.open&&submit.isConnected)await myReviews();
+    },data.op==='task_cancel'?'danger':'primary');
+    box(text+'？',el('strong','',label),el('p','',title),el('p','hint',body),el('p','hint',warning),submit,button('返回',detail,'soft'));
+   },data.op==='task_cancel'?'danger':'primary'));
+   box(kind,el('strong','',label),el('p','',title),el('p','hint',body),...controls,
+    button('前往聊天室',()=>openRoom(k),'soft'),button('返回我的審核',myReviews,'soft'));
+  };
+  rows.push(button(kind+' · '+label+' · '+title.slice(0,64),detail,'soft'));
+ }
+ for(const [k,p] of Object.entries(value.projects)){
+  for(const t of p.tasks){
+   const data={op:'chair_config',room:k,term:p.term,goal:p.goal,review:t.id,result:t.result};
+   item(k,'待驗收',t.who,t.title,'驗收標準\n'+p.goal+'\n\n提交成果\n'+t.result,
+    [['通過',{...data,accept:true}],['退回修改',{...data,accept:false}]]);
+  }
+  if(p.until==='屋主發言')item(k,'待回覆',p.chair,p.waiting||'主持人等待你發言','討論目標\n'+p.goal);
+ }
+ for(const {room:k,id,event,title,note} of value.tasks){
+  item(k,'待授權',value.rooms[k],title,'請求內容\n'+note,[
+   ['僅同意這次',{op:'task_approve',room:k,id,event}],['取消整項任務',{op:'task_cancel',room:k,id,event}]]);
+ }
+ box('我的審核 · '+rows.length,button('重新整理',myReviews,'soft'),...(rows.length?rows:[el('p','hint','目前沒有待處理的項目。')]));
+}
+
 async function taskBoard(k){
  const origin=pages[position];
  const {value}=await api('directory',{op:'tasks',room:k});

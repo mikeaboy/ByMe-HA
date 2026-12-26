@@ -81,7 +81,9 @@ class Directory:
                 presence.update(states)
             rules={r:v for r,v in db.execute("SELECT room,rules FROM group_rules") if r in groups}
             restricted=[r[0] for r in db.execute("SELECT room FROM chat_only") if r[0] in cards]
+            waiting_count=0
             for k,state,updated in db.execute("SELECT room,state,updated FROM assignments WHERE state IN ('working','waiting') ORDER BY updated"):
+                if state=="waiting" and k in rooms and k.startswith("direct:"):waiting_count+=1
                 if presence.get(k)=="online":
                     live[k]=dict(label="等待授權" if state=="waiting" else "處理中",at=updated)
             cli=[r[0] for r in db.execute("SELECT room FROM agy") if r[0] in cards]
@@ -101,7 +103,8 @@ class Directory:
                 describe(db,live,groups)
             from . import chairs
             projects={k:chairs.snapshot(db,k,p) for k in groups if (p:=chairs.load(db,k))}
-            return dict(projects=projects,codex_supported=bool(self.links),identity_invites=bool(self.links),cli_providers=providers,sources=sources,source_notes=notes,agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+            review_count=waiting_count+sum((p["until"]=="屋主發言")+sum(t["state"]=="待驗收" for t in p["tasks"]) for p in projects.values())
+            return dict(review_count=review_count,projects=projects,codex_supported=bool(self.links),identity_invites=bool(self.links),cli_providers=providers,sources=sources,source_notes=notes,agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def restrict(self,room,enabled):
         with self.lock,closing(sqlite3.connect(self.path)) as db,db:
@@ -159,6 +162,24 @@ class Directory:
                     return dict(info,test="請傳送私訊測試",capabilities={},hint="請在住戶管理配對或撤銷 CLI。")
                 return resident_center.inspect(self,db,room,op=="resident_test",body if op=="resident_note" else None)
         with self.lock, closing(sqlite3.connect(self.path)) as db:
+            if op=="reviews":
+                from . import chairs
+                db.execute("BEGIN")
+                projects={}
+                for room in self.rooms:
+                    if not room.startswith("group:"):continue
+                    project=chairs.load(db,room)
+                    if not project:continue
+                    p=chairs.snapshot(db,room,project)
+                    p["tasks"]=[t for t in p["tasks"] if t["state"]=="待驗收"]
+                    if p["tasks"] or p["until"]=="屋主發言":
+                        projects[room]={k:p[k] for k in ("goal","term","chair","until","waiting","tasks")}
+                db.row_factory=sqlite3.Row
+                pending=[dict(r) for r in db.execute("""SELECT room,id,event,title,note FROM assignments
+                         WHERE state='waiting' ORDER BY updated DESC""")
+                         if r["room"] in self.rooms and r["room"].startswith("direct:")]
+                keys=set(projects)|{r["room"] for r in pending}
+                return dict(rooms={k:self.rooms[k] for k in keys},projects=projects,tasks=pending)
             if isinstance(op,str) and op.startswith("intro_"):
                 return onboarding.handle(self,db,body,owner)
             if op=="cancel" and isinstance(body.get("ticket"),str) and self.links:

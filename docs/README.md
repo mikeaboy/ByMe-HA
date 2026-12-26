@@ -12,3 +12,7 @@
 | 維運與復原 | [權限與清除](operations/SECURITY.md) · [副本與回退](operations/BACKUP.md) · [排查](operations/TROUBLESHOOTING.md) | 核對影響範圍和復原證據 |
 
 [產品端驗收](https://github.com/mikeaboy/byme/blob/main/docs/development/TEST_PLAN.md) · [服務端版本紀錄](../server/CHANGELOG.md)
+
+## 手機版審核清單（dev.103）
+
+可寫入的屋主裝置以 POST `/v1/directory` 傳入 `{"op":"reviews"}`，一次讀取 `rooms`、`projects` 與 `tasks`。限現有聊天室的待驗收工作、等待屋主發言的群組及等待授權的任務。目錄快照 `review_count` 是三類事項總數。操作沿用 `chair_config` 的任期與成果核對，或 `task_approve`、`task_cancel` 的任務與事件識別碼。失敗時重新查詢，不自動重送。

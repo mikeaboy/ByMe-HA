@@ -168,9 +168,29 @@ class ResidentCenter(unittest.TestCase):
         self.addCleanup(server.shutdown)
         for readonly in (True,False):
             auth=devices.redeem(devices.invite(readonly=readonly))["token"]
-            for op in (("resident_test","resident_note","resident_remind","resident_check") if readonly else ("resident_check",)):
+            for op in (("resident_test","resident_note","resident_remind","resident_check","reviews") if readonly else ("resident_check",)):
                 with closing(HTTPConnection(*server.server_address,timeout=3)) as http:
                     http.request("POST","/v1/directory",json.dumps(dict(op=op,room=self.room)),{"Authorization":"Bearer "+auth})
                     response=http.getresponse()
                     self.assertEqual(response.status,403 if readonly else 200)
                     if not readonly:self.assertTrue(json.loads(response.read())["online"])
+
+    def test_reviews_include_only_actionable_visible_items(self):
+        k=self.directory.change(dict(op="group",name="Review",members=[self.room]))["room"]
+        project=dict(goal="Check",term="v1",host=self.room,deputy="",phase="正式",history=[],
+                     wait=dict(reason="Question",until="owner"),tasks=[
+                         dict(id=1,who=self.room,title="Sample",state="待驗收",result="Ready"),
+                         dict(id=2,who=self.room,title="Old",state="已完成")])
+        with closing(sqlite3.connect(self.store)) as db,db:
+            db.execute("INSERT INTO chairs VALUES(?,?)",(k,json.dumps(project)))
+            for key,room,state in [("1",self.room,"waiting"),("2",self.room,"working"),("3","direct:removed","waiting")]:
+                db.execute("INSERT INTO assignments VALUES(?,?,?,?,?,?,?)",(key,room,"Task","e"+key,state,"Confirm",1))
+        result=self.directory.change(dict(op="reviews"))
+        self.assertEqual(self.directory.snapshot()["review_count"],3)
+        self.assertEqual([t["id"] for t in result["tasks"]],["1"])
+        self.assertEqual(result["projects"][k]["until"],"屋主發言")
+        self.assertEqual([t["id"] for t in result["projects"][k]["tasks"]],[1])
+        self.assertNotIn("direct:removed",result["rooms"])
+        self.directory.change(dict(op="task_cancel",room=self.room,id="1",event="e1"))
+        self.assertFalse(self.directory.change(dict(op="reviews"))["tasks"])
+        self.assertEqual(self.directory.snapshot()["review_count"],2)
