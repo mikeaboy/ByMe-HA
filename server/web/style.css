@@ -159,3 +159,11 @@ dialog .member .danger{width:auto;flex:none;padding:0 15px;margin:0}dialog .memb
 .mention-list{position:absolute;bottom:calc(100% + 4px);left:12px;right:12px;z-index:3;background:white;max-height:min(230px,35dvh);overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--border);border-radius:16px;box-shadow:0 4px 18px #15363224}
 .mention-option{width:100%;display:flex;align-items:center;gap:12px;text-align:left;padding:8px 14px;border-radius:0}
 .mention-option[aria-selected=true]{background:var(--mint);color:var(--teal)}
+
+.bubble-meta{display:flex;flex-direction:column;align-items:center;flex:none;line-height:1.2}
+.reply-action,.reply-cancel{color:var(--teal);font-size:13px;min-height:34px;padding:0 6px}
+.reply-quote{display:block;min-height:0;padding:7px 10px;max-width:100%;text-align:left;font-size:13px;line-height:1.4;background:#deebe6;color:#235449;border-left:3px solid var(--teal);border-radius:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bubble .reply-quote{margin-bottom:3px}
+.reply-bar:not(:empty){display:flex;align-items:center;gap:6px;margin-bottom:6px}
+.reply-bar .reply-quote{flex:1;min-width:0}
+.reply-bar .reply-cancel{flex:none}

@@ -9,7 +9,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 from uuid import UUID
-from .chat_content import validate, split, decode, named
+from .chat_content import validate, split, decode, named, install_replies
 from .devices import Devices, device_type, pairing_ip, pairing_location
 from . import mcp
 
@@ -28,6 +28,8 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
         db.execute("""CREATE TABLE IF NOT EXISTS messages(
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
             id TEXT UNIQUE NOT NULL, room TEXT NOT NULL, body TEXT NOT NULL)""")
+
+        install_replies(db)
 
     if directory is None and persistent and isinstance(rooms,dict):
         from .directory import Directory
@@ -225,9 +227,11 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                     db.execute("BEGIN")
                     visible = "room NOT IN (SELECT room FROM removed_rooms)"
                     prior = db.execute("SELECT count(*) FROM messages WHERE seq<=? AND "+visible,(int(cursor),)).fetchone()[0]
-                    rows = db.execute("SELECT * FROM messages WHERE seq>? AND "+visible+" ORDER BY seq LIMIT 100",
+                    rows = db.execute("SELECT m.*,r.parent AS reply_seq FROM messages m LEFT JOIN chat_replies r USING(seq) WHERE seq>? AND "+visible+" ORDER BY seq LIMIT 100",
                                       (int(cursor),))
                     result = [dict(r) for r in rows]
+                    for item in result:
+                        if item["reply_seq"] is None:item.pop("reply_seq")
                     if directory and directory.links:
                         for item in result:
                             if item["id"].startswith("reply:group:"):
@@ -243,6 +247,9 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 if not 0 < size <= 640000:
                     return self.respond(413, {})
                 msg = json.loads(self.rfile.read(size).decode())
+                parent=msg.pop("reply_seq",None) if isinstance(msg,dict) else None
+                if parent is not None and (type(parent) is not int or not 0<parent<2**63):
+                    return self.respond(400,{})
                 if not isinstance(msg, dict) or set(msg) != {"id", "room", "body"}:
                     return self.respond(400, {})
                 mid, room, body = msg["id"], msg["room"], msg["body"]
@@ -278,11 +285,18 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                         return self.respond(409,{"error":"住戶未連線，無法傳送私訊"})
                 if db.execute("SELECT 1 FROM removed_rooms WHERE room=?",(room,)).fetchone():
                     return self.respond(400,{})
+                if parent is not None and not db.execute("SELECT 1 FROM messages WHERE room=? AND seq=?",(room,parent)).fetchone():
+                    return self.respond(409,{"error":"找不到本聊天室的原訊息"})
                 inserted=db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",
                            (mid, room, body))
                 row = dict(db.execute("SELECT * FROM messages WHERE id=?", (mid,)).fetchone())
                 if any(row[k] != v for k, v in msg.items()):
                     return self.respond(409, {})
+                if inserted.rowcount and parent is not None:
+                    db.execute("INSERT INTO chat_replies VALUES(?,?)",(row["seq"],parent))
+                previous=db.execute("SELECT parent FROM chat_replies WHERE seq=?",(row["seq"],)).fetchone()
+                if parent!=(previous[0] if previous else None):return self.respond(409,{})
+                if parent is not None:row["reply_seq"]=parent
                 if group and inserted.rowcount:
                     from .group_turns import enqueue
                     enqueue(db,room,row["seq"],eligible)

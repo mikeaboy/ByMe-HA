@@ -192,3 +192,19 @@ def attachment_tools():
             "Replaces send_message for this reply. Only send content you actually have, never invent file bytes."),
             inputSchema=dict(type="object",properties=props,required=["data"] if image else ["data","filename"],additionalProperties=False),
             annotations=dict(readOnlyHint=False,destructiveHint=False,idempotentHint=True,openWorldHint=False))
+
+
+def install_replies(db):
+    db.execute("CREATE TABLE IF NOT EXISTS chat_replies(seq INTEGER PRIMARY KEY, parent INTEGER NOT NULL)")
+    db.execute("CREATE INDEX IF NOT EXISTS chat_parents ON chat_replies(parent)")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS forget_chat_reply AFTER DELETE ON messages BEGIN
+        DELETE FROM chat_replies WHERE seq=old.seq OR parent=old.seq;
+    END""")
+
+
+def quote_for(db,room,seq,floor):
+    row=db.execute("""SELECT p.id,p.body FROM chat_replies r JOIN messages p ON p.seq=r.parent
+        WHERE r.seq=? AND p.room=? AND p.seq>? AND p.seq<?""",(seq,room,floor,seq)).fetchone()
+    if row:
+        return {"author":"resident" if row[0].startswith("reply:") else "owner",
+                "excerpt":summary(row[1])[:800]}

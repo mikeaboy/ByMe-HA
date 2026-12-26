@@ -53,3 +53,8 @@
 MCP 使用 manage_wait，欄位全部為字串。action 可用 create、list、edit、wake、cancel。id 為本人原群聊事件 ID，list 可留空。kind 可用 work、message、owner、timer。member 僅指定工作等待對象，minutes 為 5–1440，reason 為最多 100 字公開原因。未用欄位填空字串。CLI 使用 /v1/agy 的 manage_wait 操作，minutes 是整數。文字通道也可回傳 `[[WAIT:{"kind":"work","member":"墨知","minutes":30,"reason":"等待測試"}]]`。
 
 屋主從 live[room].schedules 讀取，timer_remaining 為本輪剩餘定時次數。透過 /v1/directory 的 discussion_schedule 傳 room、seq、member、id、action（wake、edit、cancel），edit 另傳整數 minutes。手動暫停期間不允許提前喚醒。
+
+
+## 回覆原訊息 · dev.90
+
+POST /v1/messages 可帶正整數 `reply_seq`，指定本聊天室已存在的原訊息。不存在、跨房或同一 ID 變更引用時回傳 409。GET 同步時僅有引用的訊息帶此欄位。內容和附件不重複儲存。AI 上下文僅可取得其加入與綁定範圍內的原文節錄，引用不授權操作。這個序號與 MCP 的 `reply_to` 事件 ID 各自獨立。

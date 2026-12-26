@@ -82,6 +82,41 @@ class TestAgy(unittest.TestCase):
         self.message("group","group:room")
         self.assertEqual(group_turns.ready_jobs(self.db),[])
 
+    def test_reply_api(self):
+        import uuid
+        token=self.pair(groups=True)
+        self.pair(self.other,groups=True)
+        parent=self.message("first","group:room")
+        private=self.message("secret",self.other)
+        api=make_server(self.path,["x"*40],self.d.rooms,directory=self.d)
+        self.addCleanup(api.server_close)
+        Thread(target=api.serve_forever,daemon=True).start()
+        self.addCleanup(api.shutdown)
+        headers={"Authorization":"Bearer "+"x"*40,"X-ByMe-Group":"turns"}
+        mid=str(uuid.uuid4())
+        def send(target):
+            with closing(HTTPConnection(*api.server_address,timeout=3)) as conn:
+                conn.request("POST","/v1/messages",json.dumps(dict(room="group:room",id=mid,body="next",reply_seq=target)),headers)
+                res=conn.getresponse()
+                return res.status,json.loads(res.read())
+        self.assertEqual(send(private)[0],409)
+        self.assertEqual(send(True)[0],400)
+        status,row=send(parent)
+        self.assertEqual(status,200)
+        self.assertEqual(row["reply_seq"],parent)
+        self.assertEqual(send(parent)[1],row)
+        self.assertEqual(send(row["seq"])[0],409)
+        with closing(HTTPConnection(*api.server_address,timeout=3)) as conn:
+            conn.request("GET","/v1/messages?after=0",headers=headers)
+            self.assertEqual(json.loads(conn.getresponse().read())[-1]["reply_seq"],parent)
+        for job in group_turns.ready_jobs(self.db):
+            if job[1]==row["seq"]:group_turns.advance(self.links,job)
+        text=self.post(token)["text"]
+        self.assertIn('"excerpt": "first"',text)
+        self.assertNotIn("secret",text)
+        from server import chat_content
+        self.assertIsNone(chat_content.quote_for(self.db,"group:room",row["seq"],parent))
+
     def test_group(self):
         a=self.pair(groups=True)
         self.pair(self.other)

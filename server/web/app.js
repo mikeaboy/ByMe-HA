@@ -213,7 +213,7 @@ async function encodeFile(file){
  let binary='';for(const byte of new Uint8Array(await file.arrayBuffer()))binary+=String.fromCharCode(byte);
  return '!'+file.name+'|'+btoa(binary);
 }
-const drafts=new Map(),pending=new Map(),reads=new Map();
+const replyDrafts=new Map(),drafts=new Map(),pending=new Map(),reads=new Map();
 const writingReads=new Set();
 async function saveRead(k){
  if(directory.readonly)return;
@@ -248,7 +248,7 @@ function emoji(k){return directory.cards[k]?.icon||({'direct:nakul':'🐶','dire
 function logout(message=''){
  stopStream();
  generation++;connected=false;resetPages();forgetLegacy();sheet.close();room=null;
- messages=[];directory={rooms:{},cards:{},groups:{},pending:[]};reads.clear();writingReads.clear();drafts.clear();files.clear();pending.clear();
+ messages=[];directory={rooms:{},cards:{},groups:{},pending:[]};reads.clear();writingReads.clear();drafts.clear();replyDrafts.clear();files.clear();pending.clear();
  tab='聊天';query='';filter='全部';signature='';healthy=false;inflight=null;pairPage(message);
 }
 async function api(path,body,auth=null){
@@ -358,7 +358,7 @@ async function pull(){
   if(!d.rooms[k]||!rows.some(m=>m.room===k&&m.seq===seq))reads.delete(k);
   else saveRead(k);
  }
- for(const k of drafts.keys())if(!directory.rooms[k]){drafts.delete(k);files.delete(k);pending.delete(k)}
+ for(const k of drafts.keys())if(!directory.rooms[k]){drafts.delete(k);replyDrafts.delete(k);files.delete(k);pending.delete(k)}
  if(changed&&room&&d.rooms[room])openRoom(room,true);
  if(room&&!directory.rooms[room]){sheet.close();go(tab);toast('聊天室已移除');return}
  if(room){
@@ -997,7 +997,20 @@ function openRoom(k,restoring=false){
  }
  const input=el('textarea');input.rows=1;input.placeholder='輸入訊息';input.setAttribute('aria-label','訊息');input.maxLength=12000;
  input.value=drafts.get(k)||'';
- const picker=el('input'),preview=div('attachment-preview');
+ const picker=el('input'),preview=div('attachment-preview'),replyBar=div('reply-bar');
+ function refreshReply(){
+  replyBar.replaceChildren();
+  const seq=replyDrafts.get(k);if(!seq)return;
+  const target=messages.find(m=>m.room===k&&m.seq===seq);
+  replyBar.append(el('small','','回覆'),replyCard(target),button('取消',()=>{
+   replyDrafts.delete(k);refreshReply();input.focus({preventScroll:true});
+  },'reply-cancel'));
+ }
+ input.startReply=m=>{
+  if(room!==k||m.room!==k||directory.readonly)return;
+  replyDrafts.set(k,m.seq);refreshReply();input.focus({preventScroll:true});
+ };
+ refreshReply();
  picker.type='file';picker.hidden=true;
  const attach=button('附件',()=>picker.click(),'attach');
  const refreshFile=()=>{
@@ -1031,12 +1044,13 @@ function openRoom(k,restoring=false){
   if((!text.trim()&&!file)||sending)return;
   if(text.includes('\x1e'))return toast('請移除無法傳送的控制字元');
   const body=file?(text.trim()?text:file.data.startsWith('!')?'📎 '+file.name:'📷 圖片')+'\x1e'+file.data:text;
-  const last=pending.get(k);
-  const message=last?.body===body?last:{id:crypto.randomUUID(),room:k,body};
+  const last=pending.get(k),parent=replyDrafts.get(k);
+  const message=last?.body===body&&last.reply_seq===parent?last:{id:crypto.randomUUID(),room:k,body,reply_seq:parent};
   pending.set(k,message);sending=true;
   try{
    await api('messages',message);pending.delete(k);
-   if(drafts.get(k)===text&&files.get(k)===file){
+   if(drafts.get(k)===text&&files.get(k)===file&&replyDrafts.get(k)===parent){
+    replyDrafts.delete(k);refreshReply();
     drafts.delete(k);files.delete(k);
     if(room===k){if(input.isConnected){input.value='';refreshFile()}else openRoom(k)}
    }
@@ -1047,9 +1061,21 @@ function openRoom(k,restoring=false){
  },'send','send');
  input.oninput=()=>{drafts.set(k,input.value);send.disabled=!input.value.trim()&&!files.has(k);input.rows=Math.min(5,input.value.split('\n').length)};
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&(e.ctrlKey||e.metaKey)){e.preventDefault();send.click()}};
- foot.replaceChildren(preview,div('composer',picker,attach,input,send));
+ foot.replaceChildren(replyBar,preview,div('composer',picker,attach,input,send));
  if(isGroup(k))installMentions(k,input);
  refreshFile();renderChat();
+}
+function quoteLabel(m){
+ if(!m)return '原訊息已無法顯示';
+ const who=mine(m)?'我':m.speaker||(isGroup(m.room)?'群組':name(m.room));
+ const text=caption(m.body).replace(/\s+/g,' ').trim();
+ const excerpt=m.speaker&&text.startsWith(m.speaker+'：')?text.slice(m.speaker.length+1):text;
+ return who+' · '+[...excerpt].slice(0,100).join('');
+}
+function replyCard(m){
+ const label=quoteLabel(m);
+ if(!m)return el('small','reply-quote',label);
+ return button(label,()=>jumpToMessage(String(m.seq),''),'reply-quote');
 }
 function chatMessage(m){
  const speaker=m.id.startsWith('reply:group:')&&m.speaker;
@@ -1095,9 +1121,15 @@ function renderChat(){
  section.chatRows=rows;
  if(!rows.length)section.append(empty('開始和'+name(room)+'聊天',isGroup(room)?'點上方名稱查看群組成員':'傳送第一則訊息'));
  let day=append?section.lastDay:'';
+ const bySeq=new Map(rows.map(m=>[m.seq,m]));
  for(const m of append?rows.slice(old.length):rows){
   if(m.at&&date(m.at)!==day){day=date(m.at);section.append(div('day',day===today()?'今天':day))}
-  const bubble=div('bubble'+(mine(m)?' mine':''),chatMessage(m),el('time','',clock(m.at)));
+  const content=chatMessage(m),meta=div('bubble-meta',el('time','',clock(m.at)));
+  if(m.reply_seq)content.querySelector('p').before(replyCard(bySeq.get(m.reply_seq)));
+  if(!directory.readonly&&!blocked(room)){
+   meta.append(button('回覆',()=>foot.querySelector('textarea')?.startReply(m),'reply-action'));
+  }
+  const bubble=div('bubble'+(mine(m)?' mine':''),content,meta);
   bubble.dataset.seq=String(m.seq);section.append(bubble);
  }
  section.lastDay=day;
