@@ -135,10 +135,14 @@ dialog .member .danger{width:auto;flex:none;padding:0 15px;margin:0}dialog .memb
 .check-line strong{text-align:right;font-weight:600}
 .chat header .flex:has(.subscription-help){flex-wrap:wrap}
 
-.chat header .pause-discussion{flex:none;white-space:nowrap;padding:6px 10px;min-height:40px}
+.chat header .pause-discussion{flex:0 0 auto;width:auto;white-space:nowrap;padding:6px 10px;min-height:44px;color:var(--teal);background:#e3f4ec}
+.chat header>.flex:first-child>.grow{overflow:hidden}
+.chat header .live-status:not([hidden]){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat header .group-note{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:1.45;max-height:2.9em}
+.bubble .download,.attachment-preview button{max-width:100%;overflow-wrap:anywhere}
+.attachment-preview .grow{overflow-wrap:anywhere}
 .chat header .pause-discussion:disabled{opacity:.5}
-.chat header .group-note{display:block;overflow-wrap:anywhere}
 @media(max-width:380px){
- .chat header .flex:has(.pause-discussion){gap:3px}
- .chat header .flex:has(.pause-discussion)>.avatar{display:none}
+ .chat header .group-heading{gap:3px}
+ .chat header .group-heading>.avatar{display:none}
 }

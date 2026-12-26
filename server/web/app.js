@@ -836,6 +836,7 @@ function roundStats(k,compact=false){
 }
 function pauseControl(k){
  const current=directory.live?.[k],row=head.firstElementChild;
+ row.classList.add('group-heading');
  let toggle=row.querySelector('.pause-discussion');
  const phase=current?.discussion_state,paused=phase==='paused';
  const reason=directory.readonly?'僅供閱覽':!current?.round_seq?'尚未開始討論':
@@ -846,7 +847,7 @@ function pauseControl(k){
    const state=directory.live?.[k];
    if(k!==room||!state)return;
    await change({op:state.discussion_state==='paused'?'discussion_continue':'discussion_pause',room:k,seq:state.round_seq});
-  },'soft pause-discussion');
+  },'pause-discussion');
   row.append(toggle);
  }
  toggle.disabled=!!reason;toggle.title=reason;
