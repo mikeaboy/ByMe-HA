@@ -168,6 +168,10 @@ def exchange(store,secret,body,member_presence=None):
                 if group:db.execute("DELETE FROM group_turns WHERE event=? AND member=?",(mid,key))
                 reason=body.get("reason")
                 label={"quota":"額度不足","rate":"暫時限流","cancelled":"已取消本次回覆","timeout":"回覆逾時"}.get(reason if isinstance(reason,str) else "", "CLI 執行失敗")
+                if group:
+                    db.execute("""INSERT OR REPLACE INTO turn_results
+                                  SELECT room,seq,?,?,? FROM discussions WHERE room=? AND seq=?""",
+                               (key,label,now,row["target"],row["seq"]))
                 issue=reason if isinstance(reason,str) and reason in ISSUES else "failed" if label=="CLI 執行失敗" else None
                 db.execute("UPDATE cli_progress SET phase=NULL,issue=? WHERE room=?",(issue,key))
                 finish(db,key,label,now)

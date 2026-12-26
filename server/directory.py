@@ -264,6 +264,24 @@ class Directory:
                         else:
                             if not owner or owner!=staged[2]:raise ValueError("請在原 Mac 完成登入及確認")
                             result.update(agy.manage(db,room,"agy_bind",owner=owner,provider=source),provider=source)
+            elif op=="group_delete":
+                room=body.get("room")
+                if (not isinstance(room,str) or not room.startswith("group:") or room=="group:room"
+                        or room not in self.rooms or not db.execute(
+                            "DELETE FROM circles WHERE room=? AND name=?",(room,self.rooms[room])).rowcount):
+                    raise ValueError("只能刪除現有的自訂群組。")
+                # Invalidate routing before releasing the directory lock, including late turns.
+                if self.links:
+                    for key, in db.execute("SELECT room FROM agy WHERE target=?",(room,)).fetchall():
+                        agy.finish(db,key,"回合已結束",time.time())
+                    for table,column in (("group_sources","target"),("group_posts","seq"),("peer_grants","seq")):
+                        db.execute(f"DELETE FROM {table} WHERE {column} IN (SELECT seq FROM messages WHERE room=?)",(room,))
+                    for table in ("group_turns","turn_results","previous_rounds","discussions","group_limits"):
+                        db.execute(f"DELETE FROM {table} WHERE room=?",(room,))
+                for table in ("group_rules","chat_modes","join_points","read_positions","messages"):
+                    db.execute(f"DELETE FROM {table} WHERE room=?",(room,))
+                db.execute("INSERT INTO removed_rooms VALUES(?)",(room,))
+                result={"deleted":room}
             elif op in ("group_add","group_remove"):
                 room,member=body.get("room"),body.get("member")
                 if (not isinstance(room,str) or room not in self.rooms or room=="group:room"
@@ -332,7 +350,7 @@ class Directory:
             db.commit()
             if "room" in result:
                 self.rooms[result["room"]]=result["name"]
-            if "unlinked" in result:
+            if "unlinked" in result or "deleted" in result:
                 self.rooms.pop(room,None)
             return result
 

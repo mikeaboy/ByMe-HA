@@ -247,6 +247,8 @@ function signal(){
   const id=badge.dataset.member;
   badge.textContent=directory.groups?.[room]?.includes(id)?residentState(id):'已離開';
  }
+ const stats=sheet.querySelector('.round-counts');
+ if(stats&&room)stats.textContent=roundStats(room).slice(3)||'尚未開始';
  const connection=sheet.querySelector('.cli-connection');
  if(connection&&room){
   const info=directory.live?.[room];
@@ -289,7 +291,7 @@ async function pull(){
  }
  for(const k of drafts.keys())if(!directory.rooms[k]){drafts.delete(k);files.delete(k);pending.delete(k)}
  if(changed&&room&&d.rooms[room])openRoom(room,true);
- if(room&&!directory.rooms[room]){sheet.close();go(tab);toast('這位住戶已解除');return}
+ if(room&&!directory.rooms[room]){sheet.close();go(tab);toast('聊天室已移除');return}
  if(room){
   const note=head.querySelector('.group-note');
   if(note)note.textContent=groupNote(room);
@@ -702,9 +704,11 @@ function ruleArea(value=''){
 }
 function details(){
  const k=room,card=directory.cards[k],group=isGroup(k);
- if(directory.readonly)return box(name(k),el('p','hint','僅供閱覽'),el('p','',group?(directory.rules?.[k]||'未設定群規'):(card?.core||'')),...(group?directory.groups[k].map(id=>div('flex',el('span','grow',name(id)),memberBadge(id))):[]));
+ const stats=group?[el('p','round-counts',roundStats(k).slice(3)||'尚未開始')]:[];
+ if(directory.readonly)return box(name(k),...stats,el('p','hint','僅供閱覽'),el('p','',group?(directory.rules?.[k]||'未設定群規'):(card?.core||'')),...(group?directory.groups[k].map(id=>div('flex',el('span','grow',name(id)),memberBadge(id))):[]));
  const content=[div('flex',avatar(k),el('strong','',name(k))),directory.cards[k]?presence(k):el('p','hint',residentState(k))];
  if(group){
+  content.push(...stats);
   const previous=directory.rules?.[k]||'',area=ruleArea(previous);
   const config=modePanel(k);
   content.push(config.panel,el('p','caption','群規'),el('p','hint','僅套用本群。清空後儲存即可取消，異動會留在群內紀錄。'),area,
@@ -739,6 +743,10 @@ function details(){
     await change({op:'group_remove',room:k,member:id});closeSheet();toast('已移出群組');
    }),'danger')));
   }
+  if(k!=='group:room')content.push(button('刪除聊天室',()=>confirmAction('永久刪除聊天室？',
+   '所有裝置將移除「'+name(k)+'」的群組訊息、附件與群規，停止接收本群回覆。AI 住戶和私聊會保留。',async()=>{
+    await api('directory',{op:'group_delete',room:k});go('聊天');await sync(true);toast('已刪除聊天室');
+   }),'danger'));
  }else if(card){
   if(directory.sources?.[k])content.push(button('來源備註 · '+(directory.source_notes?.[k]||directory.sources[k]),()=>{
    const note=field('例如 ChatGPT Dot、智慧體',24);
@@ -757,11 +765,23 @@ function details(){
  }else content.push(el('p','note','這是 HA 預設測試戶。請在 HA「住戶與連線管理」移除。'));
  box(group?'群組資訊':'住戶名片',...content);
 }
+function roundStats(k,compact=false){
+ const counts=directory.live?.[k]?.round_counts;
+ if(!counts)return '';
+ const entries=new Map(Object.entries(counts));
+ for(const id of directory.groups[k]||[]){
+  if(directory.cards[id]&&!entries.has(name(id)))entries.set(name(id),0);
+ }
+ const rows=[...entries].map(([label,n])=>label+' '+n+' 則');
+ if(!rows.length)return '';
+ if(compact&&rows.join('、').length>36)return ' · 本輪 '+rows.length+' 位（點群名查看）';
+ return ' · 本輪 '+rows.join('、');
+}
 function groupNote(k){
  const n=(directory.groups[k]||[]).filter(id=>directory.presence?.[id]==='online'&&!directory.agy_private?.includes(id)).length;
  const state=directory.live?.[k]||{};
- if(state.limit===0)return '已暫停 AI 回覆 · 點群名設定';
- return (modes[directory.modes?.[k]?.mode]||'群聊')+' · '+n+' 位線上 · '+(state.limit==null?'自動':'固定')+'上限 · 已回覆 '+(state.used??0)+' / '+(state.cap??state.limit??n*5);
+ if(state.limit===0)return '已暫停 AI 回覆 · 點群名設定'+roundStats(k,true);
+ return (modes[directory.modes?.[k]?.mode]||'群聊')+' · '+n+' 位線上 · '+(state.limit==null?'自動':'固定')+'上限 · 已回覆 '+(state.used??0)+' / '+(state.cap??state.limit??n*5)+roundStats(k,true);
 }
 function openRoom(k,restoring=false){
  if(!restoring&&directory.rooms[k]&&k!==room)visit(tab,k,false,!!pages[position]?.modal);

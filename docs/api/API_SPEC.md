@@ -1,5 +1,11 @@
 # 裝置 HTTP 契約
 
+## 群組 · dev.80
+
+有回合的群組在 `live[room].round_counts` 提供發言名稱到訊息數的映射。未發言的現有 AI 由用戶端補零。每輪以 discussions.seq 對應 group_sources.target，預算另看 used 和 cap。群組活動僅引用相同事件的 CLI 進度。
+
+可寫入的裝置向 `POST /v1/directory` 傳入 `{"op":"group_delete","room":"group:自訂群組ID"}`，成功回傳 `deleted` 房號。拒絕共用客廳及私聊。重新取得目錄並依 prior count 同步紀錄。
+
 範圍為[配對與聊天室同步](../../server/__init__.py)。Mac 使用裝置 Bearer 權杖，手機瀏覽器使用受保護的工作階段 Cookie。住戶 OAuth 另見 [OAuth](OAUTH.md)。
 
 | 方法與路徑 | 行為 |

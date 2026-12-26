@@ -117,18 +117,41 @@ def live(links,states):
         if key in links.directory.rooms:
             label=links.directory.rooms[key]+" 派送中"
             if label not in detail.setdefault(room,[]):detail[room].append(label)
-    for room,key,event,deadline in read(links.store,
-            "SELECT room,member,event,deadline FROM group_turns JOIN discussions USING(room,seq) WHERE deadline>0"):
-        if key in links.links and states.get(key)=="online" and deadline>now:
+    from . import agy
+    for room,key,event,deadline,cli,active,changed,phase,paired,expires,seen in read(links.store,
+            """SELECT t.room,t.member,t.event,t.deadline,a.room,a.event,a.changed,p.phase,a.paired,a.expires,a.seen
+               FROM group_turns t JOIN discussions d USING(room,seq)
+               LEFT JOIN agy a ON a.room=t.member LEFT JOIN cli_progress p ON p.room=t.member
+               WHERE t.deadline>? ORDER BY t.n""",(now,)):
+        if key not in links.directory.rooms:
+            continue
+        if cli:
+            connected=agy.online(dict(paired=paired,expires=expires,seen=seen),now)
+            label="離線" if not connected else "等待讀取"
+            if connected and active==event:
+                label=agy.PHASES.get(phase,"處理中")
+            action=dict(label=label,at=changed if active==event else None)
+        elif key in links.links and states.get(key)=="online":
             action=current(links.links[key],now,event)
-            if room in result:
-                detail.setdefault(room,[]).append(links.directory.rooms.get(key,"")+" "+action["label"])
-            else:result[room]=dict(action,member=key)
+        else:
+            continue
+        if room in result:
+            detail.setdefault(room,[]).append(links.directory.rooms[key]+" "+action["label"])
+        else:
+            result[room]=dict(action,member=key)
     for room,items in detail.items():
         item=result.setdefault(room,dict(label="",at=None))
         item["detail"]="、".join(items)
     for room,cap in read(links.store,"SELECT room,cap FROM group_limits"):
         result.setdefault(room,dict(label="",at=None))["limit"]=cap
-    for room,cap,used in read(links.store,"SELECT room,cap,used FROM discussions"):
-        result.setdefault(room,dict(label="",at=None)).update(cap=cap,used=used)
+    # A carried budget and a late reply are independent of this message's round.
+    for room,cap,used,speaker,count in read(links.store,
+            """SELECT d.room,d.cap,d.used,p.speaker,count(p.seq) FROM discussions d
+               LEFT JOIN group_sources s ON s.target=d.seq
+               LEFT JOIN group_posts p ON p.seq=s.reply GROUP BY d.room,p.speaker"""):
+        item=result.setdefault(room,dict(label="",at=None))
+        item.update(cap=cap,used=used)
+        counts=item.setdefault("round_counts",{})
+        if speaker is not None:
+            counts[speaker]=count
     return result

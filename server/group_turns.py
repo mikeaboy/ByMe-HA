@@ -27,6 +27,7 @@ def install(db):
         n INTEGER PRIMARY KEY, room TEXT, seq INTEGER, member TEXT,
         event TEXT UNIQUE, deadline REAL);
     CREATE TABLE IF NOT EXISTS group_sources(reply INTEGER PRIMARY KEY, target INTEGER);
+    CREATE INDEX IF NOT EXISTS byme_round_replies ON group_sources(target);
     CREATE TABLE IF NOT EXISTS turn_results(room TEXT,seq INTEGER,member TEXT,status TEXT,
         PRIMARY KEY(room,member));
     CREATE INDEX IF NOT EXISTS turns_order ON group_turns(room,n);

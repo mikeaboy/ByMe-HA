@@ -136,6 +136,70 @@ class TestAgy(unittest.TestCase):
                 self.assertEqual(res.status,code)
                 if code==200:self.assertIn("test",json.loads(res.read())["text"])
 
+    def test_round_snapshot(self):
+        a=self.pair(groups=True)
+        b=self.pair(self.other,groups=True)
+        self.db.execute("INSERT INTO group_limits VALUES('group:room',3)")
+        self.message("hi","group:room")
+        def live():
+            return self.d.snapshot()["live"]["group:room"]
+        for actor in (a,b,a):
+            for job in group_turns.ready_jobs(self.db):
+                group_turns.advance(self.links,job)
+            self.assertIn("等待讀取",str(live()))
+            task=self.post(actor)
+            self.assertIn("處理中",str(live()))
+            self.assertTrue(self.post(actor,"reply",id=task["id"],text="hi")["ok"])
+        self.assertEqual(live()["round_counts"],{"A":2,"B":1})
+        self.message("next","group:room")
+        self.assertEqual(live()["round_counts"],{})
+
+    def test_old_reply_excluded_from_round(self):
+        a=self.pair(groups=True)
+        self.message("first","group:room")
+        for job in group_turns.ready_jobs(self.db):group_turns.advance(self.links,job)
+        old=self.post(a)
+        self.message("second","group:room")
+        self.assertTrue(self.post(a,"reply",id=old["id"],text="late")["ok"])
+        self.assertEqual(self.d.snapshot()["live"]["group:room"]["round_counts"],{})
+
+    def test_delete_custom_group(self):
+        a=self.pair(groups=True)
+        key=self.d.change(dict(op="group",name="Circle",members=[self.key],rules="hello",limit=3))["room"]
+        for bad in ("group:room",self.key,None):
+            with self.assertRaises(ValueError):
+                self.d.change(dict(op="group_delete",room=bad))
+        self.message("private")
+        task=self.post(a)
+        self.post(a,"reply",id=task["id"],text="yes")
+        with self.db:
+            seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES('test',?,'hello')",(key,)).lastrowid
+            group_turns.enqueue(self.db,key,seq,{self.key})
+        group_turns.advance(self.links,group_turns.ready_jobs(self.db)[0])
+        job=self.post(a)
+        self.d.change(dict(op="group_delete",room=key))
+        self.assertNotIn(key,self.d.snapshot()["rooms"])
+        self.assertFalse(self.post(a,"reply",id=job["id"],text="late")["ok"])
+        for table in ("circles","group_turns","group_rules","group_limits","messages","discussions"):
+            self.assertFalse(self.db.execute("SELECT 1 FROM "+table+" WHERE room=?",(key,)).fetchone())
+        self.assertIn(self.key,self.d.snapshot()["cards"])
+        self.assertTrue(self.db.execute("SELECT 1 FROM messages WHERE room=?",(self.key,)).fetchone())
+
+    def test_codex_group_phase(self):
+        a=self.pair(groups=True)
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO agy_desktops(room,owner,provider) VALUES(?,'test','codex')",(self.key,))
+        self.message("hi","group:room")
+        for job in group_turns.ready_jobs(self.db):group_turns.advance(self.links,job)
+        task=self.post(a)
+        self.post(a,"beat",id=task["id"],phase="generating")
+        live=self.d.snapshot()["live"]["group:room"]
+        self.assertIn("正在生成回覆",str(live))
+        self.post(a,"fail",id=task["id"],reason="quota")
+        live=self.d.snapshot()["live"]["group:room"]
+        self.assertIn("額度不足",str(live))
+        self.assertEqual(live["round_counts"],{})
+
     def test_group_followup_limit(self):
         a=self.pair(groups=True)
         b=self.pair(self.other,groups=True)
