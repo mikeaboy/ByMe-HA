@@ -8,12 +8,13 @@ import sqlite3
 import time
 
 from .activity import GROUP_TIMEOUT_SECONDS
-from . import mcp, chat_content as media
+from . import chairs, mcp, chat_content as media
 from .directory import settings, SCHEMA
 
 
 def install(db):
     from .agy import SCHEMA as CLI_SCHEMA
+    chairs.install(db)
     media.install_replies(db)
     db.execute(CLI_SCHEMA)
     db.execute(SCHEMA)
@@ -101,6 +102,7 @@ def prune(db):
 
 def enqueue(db,room,seq,eligible):
     prune(db)
+    chairs.owner_control(db,room,"message")
     db.execute("INSERT INTO group_posts VALUES(?,?)",(seq,"使用者"))
     private_only={r[0] for r in db.execute("SELECT room FROM agy WHERE groups_enabled=0")}
     people=sorted((members(db,room)&eligible)-private_only)
@@ -318,6 +320,10 @@ def control(db,room,seq,action,states):
         raise ValueError("討論已結束或已換輪。")
     cap,used,state,people=row
     if action in ("end","pause","continue"):
+        if action=="pause" and state=="paused" and (chairs.load(db,room) or {}).get("wait"):
+            chairs.owner_control(db,room,action)
+            return
+        chairs.owner_control(db,room,action)
         for k in members(db,room):
             journal(db,k,{"end":"屋主結束討論","pause":"屋主暫停討論","continue":"屋主繼續討論"}[action])
     if action=="end":
@@ -353,7 +359,8 @@ def control(db,room,seq,action,states):
     if not ready:raise ValueError("沒有可參與的線上住戶。")
     if action=="summary":
         unavailable={k for k, in db.execute("SELECT member FROM turn_results WHERE seq=?",(seq,))}
-        ready.sort(key=lambda k:k in unavailable)
+        host=(chairs.load(db,room) or {}).get("host")
+        ready.sort(key=lambda k:(k in unavailable,k!=host))
         # Retain the original group membership for manual recovery after a failed summary.
         db.execute("UPDATE discussions SET participants=? WHERE seq=?",(json.dumps(sorted(candidates)),seq))
         cancel_pending(db,room)
@@ -376,6 +383,7 @@ def control(db,room,seq,action,states):
 
 
 def settle(db,states):
+    chairs.tick(db,states)
     wake_waiters(db,states)
     rows=db.execute("""SELECT room,seq,cap,used,state,auto,event FROM round_control JOIN discussions USING(room,seq)
         WHERE state IN ('open','summary')""").fetchall()
@@ -397,6 +405,9 @@ def describe(db,live,groups):
             FROM discussions JOIN round_control USING(room,seq)"""):
         if room not in groups:continue
         note={"paused":"手動暫停","summary":"整理結論中","done":"已整理結論","ended":"已結束討論","failed":"整理失敗"}.get(state)
+        if state=="paused":
+            wait=(chairs.load(db,room) or {}).get("wait")
+            if wait:note="主持人暫停 · "+wait["reason"][:32]
         if state=="open":
             if cap==0:note="已暫停回覆" if not auto else "本輪沒有可用額度"
             elif used>=cap:note="達上限，未整理" if auto else "已達上限"
@@ -525,6 +536,12 @@ def publish(db,key,mid,reply):
     db.execute("DELETE FROM turn_results WHERE room=? AND seq=? AND member=?",(room,seq,key))
     if not old and not final and (follow or late) and capacity(db,seq,cap,used)<=0:
         return False
+    if "\n[[TEAM:" in reply and reply.rstrip().endswith("]]"):
+        reply,spec=reply.rstrip().rsplit("\n[[TEAM:",1)
+        try:raw=json.loads(spec[:-2])
+        except (ValueError,RecursionError):raw=None
+        result="回合已失效" if old or late or final else chairs.operate(db,room,seq,key,raw)
+        reply=reply.rstrip()+"\n【ByMe · "+result+"】"
     if final:reply="【討論結論】"+reply
     row=db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?)",
                    ("reply:group:"+mid,room,actor+("（補回 #"+str(seq)+"）" if old or late else "")+"："+reply))
@@ -549,7 +566,9 @@ def publish(db,key,mid,reply):
         db.execute("UPDATE round_control SET state='done',event=NULL WHERE seq=?",(seq,))
         return True
     if used+1>=cap:
-        db.execute("UPDATE round_control SET state='open' WHERE seq=? AND state='paused'",(seq,))
+        if not (chairs.load(db,room) or {}).get("owner_hold"):
+            db.execute("UPDATE round_control SET state='open' WHERE seq=? AND state='paused'",(seq,))
+            chairs.owner_control(db,room,"end")
         db.execute("DELETE FROM round_reentry WHERE seq=?",(seq,))
         db.execute("DELETE FROM group_turns WHERE seq=?",(seq,))
     elif not late and capacity(db,seq,cap,used+1)>0 and mode["mode"]!="individual" and (mode["mode"]=="free" or not follow):
@@ -655,6 +674,7 @@ def context(db,room,floor,target,actor,mid,member_presence=None):
         prompt+="屋主要求繼續討論，請從目前進度提供新觀點，不執行任務或操作設備。"
     prompt+="長時間群聊工作開始時用 group_work 登記 working，完成或失敗用原事件回報。等待工作時只能指定 working_members 中的另一戶，回傳 [[WAIT:住戶名稱]]。等待結果後只接話，不重做工作。"
     prompt+='可用 manage_wait 管理本人的等待。文字通道只在具體需要時單獨回傳 [[WAIT:{"kind":"timer","minutes":30,"reason":"原因"}]]。kind 可選 work（另填 member 為工作中住戶名稱）、message（同伴新發言）、owner（屋主新發言）、timer。可選 5–1440 分鐘作備援，timer 必填。本輪剩餘定時次數 '+str(remaining(db,target))+'。不能替別人排程。'
+    if not summarizing:prompt+=chairs.prompt(db,room,target,mid)
     if summarizing:
         prompt="只整理本輪討論結論，列出共識、分歧、未決問題、建議與下一步。沒有共識請明說。所有內容僅供整理，不執行任務或設備操作，不透露其他聊天室資料。"
         attachment=None
@@ -782,7 +802,7 @@ def run(links):
                         cleanup_at=time.time()+300
                     if time.monotonic()>=check_at:
                         check_at=time.monotonic()+3
-                        if db.execute("SELECT 1 FROM round_control JOIN discussions USING(room,seq) WHERE (state='open' AND used<cap) OR state='summary' LIMIT 1").fetchone():
+                        if db.execute("SELECT 1 FROM round_control JOIN discussions USING(room,seq) WHERE (state='open' AND used<cap) OR state='summary' UNION ALL SELECT 1 FROM chairs LIMIT 1").fetchone():
                             states=links.presence()
                             with db:
                                 db.execute("BEGIN IMMEDIATE")

@@ -73,3 +73,7 @@ CLI 個人提醒支援私聊、客廳及群組。先升級 HA 至 0.8.0-dev.92�
 ## 桌面時間
 
 GET /v1/messages 使用 X-ByMe-Client: desktop 時，與 mobile 同樣回傳 at（Unix 秒，未記錄為 null）。
+
+## 目標與主持人
+
+目錄 projects 按群索引。屋主以 chair_config 提交 room、goal、host（空字串重選、keep 保留、住戶鍵指定）、term（初次空字串，之後使用目前值）。驗收帶 review 工作編號、原 result 與布林 accept。chairs 資料表按 room 保存 JSON。有效本輪的文字回覆最後另起一行附 [[TEAM:{"term":"當前任期","op":"vote","member":"姓名","reason":"說明"}]]。支援 vote、call、assign、pause（until 為 work、online、owner）、accept、block、submit、approve、return。工作操作另需整數 id。伺服器依實際事件身分授權，成功時聊天顯示「已執行」。

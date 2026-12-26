@@ -886,6 +886,36 @@ function schedules(k){
  }
  box('等待與排程',...rows,button('返回群組資訊',details,'soft'));
 }
+function chairPanel(k){
+ const p=directory.projects?.[k],area=ruleArea(p?.goal||'');
+ area.placeholder='例如：完成可驗收的 5 秒樣片，附檔案與測試結果';
+ area.maxLength=500;area.setAttribute('aria-label','目標與驗收標準');
+ const picker=el('select');picker.setAttribute('aria-label','主持人');
+ if(p)picker.add(new Option('保留目前主持人','keep'));
+ picker.add(new Option('隨機臨時主持，再由團隊推舉',''));
+ for(const id of directory.groups[k]||[])if(directory.presence[id]==='online'&&!directory.agy_private?.includes(id))picker.add(new Option(name(id),id));
+ async function save(data){
+  await change({op:'chair_config',room:k,term:p?.term||'',goal:p?.goal||'',...data});
+  closeSheet();toast('已更新主持設定');
+ }
+ const rows=[el('strong','','目標與驗收標準'),area,picker,button('儲存',()=>{
+  if(!area.value.trim())throw Error('請填寫目標');
+  return save({goal:area.value.trim(),host:picker.value});
+ }),el('p','hint','儲存後傳送群聊訊息開始。更改目標會保留原工作。')];
+ if(p){
+  rows.unshift(el('p','',p.phase+' · '+p.chair+'　副主持 '+p.deputy));
+  if(p.waiting)rows.push(el('p','',p.waiting+' · 等待'+p.until),button('改為屋主暫停',async()=>{
+   await change({op:'discussion_pause',room:k,seq:directory.live[k].round_seq});closeSheet();
+  },'soft'));
+  for(const t of p.tasks){
+   rows.push(el('p','',t.id+' · '+t.who+' · '+t.state+'\n'+t.title+'\n'+t.result));
+   if(t.state==='待驗收')rows.push(div('flex',...[true,false].map(accept=>button(accept?'通過':'退回',()=>save({review:t.id,result:t.result,accept}),'soft'))));
+  }
+  rows.push(el('strong','','最近紀錄'),...p.history.slice().reverse().map(x=>el('p','hint',x)),
+   button('停用並清除主持資料',()=>confirmAction('清除目標、工作與主持紀錄？','保留聊天訊息。',()=>save({goal:''})),'danger'));
+ }
+ box('目標與主持人',...rows);
+}
 function details(){
  const k=room,card=directory.cards[k],group=isGroup(k);
  const searchButton=button('搜尋此聊天室',roomSearch,'soft');
@@ -893,7 +923,7 @@ function details(){
  if(directory.readonly)return box(name(k),searchButton,...stats,el('p','hint','僅供閱覽'),el('p','',group?(directory.rules?.[k]||'未設定群規'):(card?.core||'')),...(group?directory.groups[k].map(id=>div('flex',el('span','grow',name(id)),memberBadge(id))):[]));
  const content=[searchButton,div('flex',avatar(k),el('strong','',name(k))),directory.cards[k]?presence(k):el('p','hint',residentState(k))];
  if(group){
-  content.push(...stats);
+  content.push(...stats,button("目標與主持人",()=>chairPanel(k),"soft"));
   const current=directory.live?.[k];
   if(current?.round_seq&&!['ended','done'].includes(current.discussion_state)){
    const action=(id,title,detail)=>button(title,()=>confirmAction(title+'？',detail,async()=>{
@@ -999,7 +1029,8 @@ function groupNote(k){
  const n=(directory.groups[k]||[]).filter(id=>directory.presence?.[id]==='online'&&!directory.agy_private?.includes(id)).length;
  const state=directory.live?.[k]||{};
  if(state.limit===0)return '已暫停 AI 回覆 · 點群名設定'+roundStats(k,true);
- return (state.discussion_status?state.discussion_status+' · ':'')+(modes[directory.modes?.[k]?.mode]||'群聊')+' · '+n+' 位線上 · '+(state.limit==null?'自動':'固定')+'上限 · 已回覆 '+(state.used??0)+' / '+(state.cap??state.limit??n*5)+roundStats(k,true);
+ const project=directory.projects?.[k];
+ return (project?'主持 '+project.chair+' · ':'')+(state.discussion_status?state.discussion_status+' · ':'')+(modes[directory.modes?.[k]?.mode]||'群聊')+' · '+n+' 位線上 · '+(state.limit==null?'自動':'固定')+'上限 · 已回覆 '+(state.used??0)+' / '+(state.cap??state.limit??n*5)+roundStats(k,true);
 }
 function mentionToken(input){
  const end=input.selectionStart;

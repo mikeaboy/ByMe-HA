@@ -55,6 +55,8 @@ class Directory:
             db.execute(onboarding.SCHEMA)
             tasks.install(db)
             agy.install(db)
+            from . import chairs
+            chairs.install(db)
             for table in ("cards","circles"):
                 for key,name in db.execute("SELECT room,name FROM "+table+" WHERE room NOT IN (SELECT room FROM removed_rooms)"):
                     rooms[key]=name
@@ -97,7 +99,9 @@ class Directory:
             if self.links:
                 from .group_turns import describe
                 describe(db,live,groups)
-            return dict(codex_supported=bool(self.links),identity_invites=bool(self.links),cli_providers=providers,sources=sources,source_notes=notes,agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+            from . import chairs
+            projects={k:chairs.snapshot(db,k,p) for k in groups if (p:=chairs.load(db,k))}
+            return dict(projects=projects,codex_supported=bool(self.links),identity_invites=bool(self.links),cli_providers=providers,sources=sources,source_notes=notes,agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def restrict(self,room,enabled):
         with self.lock,closing(sqlite3.connect(self.path)) as db,db:
@@ -187,6 +191,16 @@ class Directory:
                 self.links.disconnect(body["room"])
             if op in ("task_create","task_approve") and (not self.links or self.links.presence().get(body.get("room") if isinstance(body.get("room"),str) else "")!="online"):
                 raise ValueError("住戶尚未待命，請先確認訂閱。")
+            if op=="chair_config":
+                from . import chairs
+                room=body.get("room")
+                if not isinstance(room,str) or room not in self.rooms or not room.startswith("group:") or not self.links:
+                    raise ValueError("請選擇群組")
+                states=self.links.presence()
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    chairs.configure(db,room,body,states)
+                return {"ok":True}
             if op in ("discussion_schedule","discussion_pause","discussion_continue","discussion_summary","discussion_end"):
                 from .group_turns import control
                 room,seq=body.get("room"),body.get("seq")
@@ -308,7 +322,7 @@ class Directory:
                         db.execute(f"DELETE FROM {table} WHERE {column} IN (SELECT seq FROM messages WHERE room=?)",(room,))
                     for table in ("group_turns","turn_results","previous_rounds","discussions","group_limits"):
                         db.execute(f"DELETE FROM {table} WHERE room=?",(room,))
-                for table in ("group_rules","chat_modes","join_points","read_positions","messages"):
+                for table in ("chairs","group_rules","chat_modes","join_points","read_positions","messages"):
                     db.execute(f"DELETE FROM {table} WHERE room=?",(room,))
                 db.execute("INSERT INTO removed_rooms VALUES(?)",(room,))
                 result={"deleted":room}

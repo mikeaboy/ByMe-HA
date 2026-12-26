@@ -1206,3 +1206,137 @@ class ReminderTests(unittest.TestCase):
             self.assertTrue(wake["wakeup"])
             self.assertTrue(self.post(a,"reply",id=wake["id"],text="done")["ok"])
             self.assertEqual(self.db.execute("SELECT room FROM messages WHERE body LIKE '%⏰%'").fetchone()[0],"group:room")
+
+class ChairTests(unittest.TestCase):
+    setUp=TestAgy.setUp
+    pair=TestAgy.pair
+    message=TestAgy.message
+    post=TestAgy.post
+    card=TestAgy.card
+    start_round=TestAgy.start_round
+    reconnect=TestAgy.reconnect
+    answer=TestAgy.answer
+    action=TestAgy.action
+
+    def project(self):
+        return self.d.snapshot()["projects"][self.room]
+
+    def setup_team(self,auto=False):
+        self.start_round(15,False)
+        self.d.change(dict(op="chair_config",room=self.room,host="" if auto else self.key,goal="完成短片"))
+        self.term=self.project()["term"]
+
+    def do(self,key,op,**kw):
+        body=dict(op=op,term=self.term,reason="進度",**kw)
+        job=self.answer(key,"處理進度\n[[TEAM:"+json.dumps(body,ensure_ascii=False)+"]]")
+        self.assertIn("完成短片",job["text"])
+        self.reconnect()
+
+    def test_ballot(self):
+        self.setup_team(True)
+        self.assertEqual(self.project()["phase"],"推舉中")
+        self.do(self.other,"vote",member="B")
+        self.do(self.key,"vote",member="B")
+        self.assertEqual(self.project()["chair"],"B")
+        self.assertEqual(self.project()["deputy"],"A")
+        self.assertEqual(self.project()["phase"],"正式")
+
+    def test_owner_pause(self):
+        self.setup_team()
+        self.do(self.other,"pause",until="owner")
+        self.assertFalse(self.project()["waiting"])
+        self.do(self.key,"pause",until="owner")
+        self.assertTrue(self.project()["waiting"])
+        self.action("pause")
+        self.message("新輪",self.room)
+        self.assertFalse(self.project()["waiting"])
+        self.assertEqual(self.db.execute("SELECT state FROM round_control").fetchone()[0],"paused")
+
+    def test_owner_wakes(self):
+        self.setup_team()
+        self.do(self.key,"pause",until="owner")
+        self.message("決定",self.room)
+        self.assertEqual(self.db.execute("SELECT state FROM round_control").fetchone()[0],"open")
+        self.assertFalse(self.project()["waiting"])
+
+    def test_handoff(self):
+        self.setup_team()
+        with self.db:
+            group_turns.settle(self.db,{self.other:"online"})
+            with patch("time.time",return_value=time.time()+62):
+                group_turns.settle(self.db,{self.other:"online"})
+        self.assertEqual(self.project()["chair"],"B")
+        self.do(self.key,"pause",until="owner")
+        self.assertFalse(self.project()["waiting"])
+
+    def test_task(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.do(self.other,"accept",id=1)
+        self.message("成果",self.room)
+        self.reconnect()
+        self.do(self.other,"submit",id=1)
+        self.do(self.key,"approve",id=1)
+        self.assertEqual(self.project()["tasks"][0]["state"],"已完成")
+
+    def test_work_resume(self):
+        self.setup_team()
+        job=self.post(self.tokens[self.other],work_status=True)
+        self.do(self.key,"pause",until="work",member="B")
+        self.assertTrue(self.project()["waiting"])
+        self.post(self.tokens[self.other],"reply",id=job["id"],text="完成")
+        with self.db:group_turns.settle(self.db,self.links.presence())
+        self.assertFalse(self.project()["waiting"])
+        self.assertEqual(self.db.execute("SELECT state FROM round_control").fetchone()[0],"open")
+
+    def test_review_own_submission(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="A")
+        for action in ("accept","submit","approve"):
+            self.message("更新",self.room)
+            self.reconnect()
+            self.do(self.key,action,id=1)
+        self.assertEqual(self.project()["tasks"][0]["state"],"待驗收")
+        self.d.change(dict(op="chair_config",room=self.room,term=self.term,goal="完成短片",review=1,result="進度",accept=True))
+        self.assertEqual(self.project()["tasks"][0]["state"],"已完成")
+
+    def test_recall(self):
+        self.setup_team()
+        with self.db:self.db.execute("DELETE FROM group_turns WHERE member=?",(self.other,))
+        self.do(self.key,"call",member="B")
+        self.assertTrue(self.post(self.tokens[self.other]).get("id"))
+        self.assertEqual(self.db.execute("SELECT used FROM discussions").fetchone()[0],1)
+
+    def test_stale_config(self):
+        self.setup_team()
+        with self.assertRaises(ValueError):
+            self.d.change(dict(op="chair_config",room=self.room,term="old",goal="new"))
+        self.assertEqual(self.project()["goal"],"完成短片")
+
+    def test_online_wakes(self):
+        self.setup_team()
+        with self.db:group_turns.settle(self.db,{self.key:"online"})
+        self.do(self.key,"pause",until="online",member="B")
+        self.assertTrue(self.project()["waiting"])
+        with self.db:group_turns.settle(self.db,self.links.presence())
+        self.assertFalse(self.project()["waiting"])
+
+    def test_solo_and_quota(self):
+        self.start_round(10,False)
+        with self.db:self.db.execute("UPDATE cli_progress SET issue='quota' WHERE room=?",(self.other,))
+        self.d.change(dict(op="chair_config",room=self.room,goal="單人"))
+        self.assertEqual(self.project()["chair"],"A")
+        self.assertEqual(self.project()["phase"],"正式")
+        with self.assertRaises(ValueError):
+            self.d.change(dict(op="chair_config",room=self.room,goal="單人",term=self.project()["term"],host=self.other))
+
+    def test_hold_rejects_resume(self):
+        self.setup_team()
+        token=self.tokens[self.key]
+        job=self.post(token)
+        self.action("pause")
+        spec=dict(term=self.term,op="pause",until="owner",reason="等候決策")
+        self.assertTrue(self.post(token,"reply",id=job["id"],text="決策\n[[TEAM:"+json.dumps(spec)+"]]")["ok"])
+        self.assertFalse(self.project()["waiting"])
+        self.message("決定",self.room)
+        self.assertEqual(self.db.execute("SELECT state FROM round_control").fetchone()[0],"paused")
