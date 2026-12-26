@@ -1391,3 +1391,90 @@ class ChairTests(unittest.TestCase):
             self.db.execute("INSERT INTO schedules(event,room,seq,member,kind) VALUES(?,?,?,?,?)",
                             ("test",self.room,self.round_id,self.other,"timer"))
             self.assertIn('"idle_silent": []',context())
+
+    def test_long_chair_transcript(self):
+        from server import chat_content
+        self.setup_team()
+        with self.db:
+            for i in range(650):
+                mid="history"+str(i)
+                seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?)",
+                        (mid,self.room,"討論"*100)).lastrowid
+                self.db.execute("INSERT INTO group_posts VALUES(?,?)",(seq,"B"))
+                self.db.execute("INSERT INTO group_sources VALUES(?,?)",(seq,self.round_id))
+        for key in self.tokens:
+            mid=self.db.execute("SELECT event FROM group_turns WHERE member=?",(key,)).fetchone()[0]
+            body=group_turns.context(self.db,self.room,0,self.round_id,"A",mid)
+            self.assertLess(len(body),8000)
+            self.assertEqual(body.count("討論"*100),6)
+            self.assertIn("僅附近期對話",body)
+            self.assertIn("完成短片",body)
+            self.assertIn('"hi"',body)
+            self.assertIn("討論"*100,body)
+            chat_content.validate(body,120000)
+
+    def test_two_mcp_members_long_room(self):
+        from server import mcp
+        from dataclasses import replace
+        probes={}
+        events={}
+        for key in (self.key,self.other):
+            with patch("threading.Thread.start"):
+                self.d.change(dict(op="setup_subscription",room=key))
+            link=self.links.links[key]
+            self.addCleanup(link.guard.close)
+            def transport(url,body,headers,recipient=key):
+                events.setdefault(recipient,[]).append(json.loads(body)["data"]["id"])
+                return 202,b""
+            self.links.links[key]=replace(link,transport=transport)
+            link.guard.grant={"end":time.time()+3600}
+            probe=mcp.Probe(link.path,transport,link.archive)
+            self.addCleanup(probe.db.close)
+            probe.store,probe.room,probe.guard=self.path,key,link.guard
+            probes[key]=probe
+            probe.db.execute("INSERT INTO subs VALUES(?,?,?,?)",("https://example.openai.com/test","abc",b"x"*32,time.time()+3600))
+        with self.db:
+            self.db.execute("UPDATE private_links SET floor=0")
+            for i in range(650):
+                seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?)",
+                    (str(i),"group:room","舊討論"*100)).lastrowid
+                self.db.execute("INSERT INTO group_posts VALUES(?,?)",(seq,"使用者"))
+        self.message("本輪問題","group:room")
+        self.d.change(dict(op="chair_config",room="group:room",host=self.key,goal="完成短片"))
+        with patch.object(group_turns,"context",side_effect=AssertionError("premature context")):
+            self.reconnect()
+        for key,probe in probes.items():
+            self.assertEqual(len(events[key]),1)
+            mid=events[key][0]
+            self.assertEqual(probe.db.execute("SELECT code FROM msg WHERE id=?",(mid,)).fetchone()[0],"")
+            read=probe.rpc("tools/call",dict(name="read_message",arguments=dict(id=mid)))
+            body=read["content"][0]["text"]
+            self.assertIn("本輪問題",body)
+            self.assertIn("完成短片",body)
+            self.assertLess(len(body),8000)
+            sent=probe.rpc("tools/call",dict(name="send_message",arguments=dict(reply_to=mid,text="已報到")))
+            self.assertFalse(sent.get("isError"))
+        self.assertEqual(self.db.execute("SELECT used FROM discussions").fetchone()[0],2)
+
+    def test_chair_log_restart(self):
+        from server import chairs
+        self.setup_team()
+        self.action("pause")
+        with closing(sqlite3.connect(self.path)) as reopened:
+            project=chairs.load(reopened,self.room)
+            self.assertTrue(project["owner_hold"])
+            self.assertRegex(project["history"][-1],r"\d\d:\d\d:\d\d · 屋主暫停討論")
+        self.action("continue")
+        self.assertIn("屋主繼續討論",self.project()["history"][-1])
+
+    def test_long_followup_preserves_anchor(self):
+        self.setup_team()
+        self.answer(self.key,"成果"*2200)
+        self.reconnect()
+        first=self.answer(self.other,"核對"*2200)
+        self.assertIn("成果成果",first["text"])
+        self.assertIn("（節錄）",first["text"])
+        self.reconnect()
+        follow=self.post(self.tokens[self.key])
+        self.assertIn("核對"*2200,follow["text"])
+        self.assertIn('"hi"',follow["text"])

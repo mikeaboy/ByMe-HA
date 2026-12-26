@@ -995,7 +995,11 @@ def server(path,route,port=8765,transport=deliver,guard=None):
 from contextlib import closing
 def send(path,content,transport=deliver,kind="chat",archive=None,room_id=None):
     # Only internal room jobs carry a transcript. Normal replies and DMs stay capped.
-    text=media.validate(content,120000 if kind=="group" and room_id else media.LIMIT)
+    if kind=="group" and room_id and content is None:
+        # read_message rechecks membership and assembles the current context.
+        text=""
+    else:
+        text=media.validate(content,media.GROUP_LIMIT if kind=="group" and room_id else media.LIMIT)
     with closing(sqlite3.connect(path.absolute().as_uri()+"?mode=rw",uri=True,timeout=2)) as db:
         with db:
             if archive:

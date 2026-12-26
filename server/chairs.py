@@ -2,6 +2,7 @@
 import json
 import secrets
 import time
+from datetime import datetime,timezone,timedelta
 from collections import Counter
 
 
@@ -30,7 +31,15 @@ def available(db,room,states):
 
 
 def log(p,text):
-    p["history"]=(p["history"]+[text])[-15:]
+    stamp=datetime.fromtimestamp(time.time(),timezone(timedelta(hours=8))).strftime("%m/%d %H:%M:%S")
+    p["history"]=(p["history"]+[stamp+" · "+text])[-60:]
+
+
+def record(db,room,key,note):
+    p=load(db,room)
+    if p:
+        log(p,roster(db,room).get(key,"已離群住戶")+" · "+note)
+        save(db,room,p)
 
 
 def appoint(p,host,deputy,phase):
@@ -72,7 +81,7 @@ def configure(db,room,body,states):
     host=chosen or (secrets.choice(ready) if ready else "")
     deputy=next((k for k in ready if k!=host),"")
     appoint(p,host,deputy,"指定" if chosen else "推舉中" if len(ready)>1 else "正式" if host else "待上線")
-    log(p,"屋主更新目標及主持設定")
+    log(p,"屋主更新目標及主持設定 · "+p["phase"]+" · "+roster(db,room).get(host,"待上線"))
     save(db,room,p)
 
 
@@ -134,6 +143,8 @@ def release(db,room,seq,p):
 def owner_control(db,room,action):
     p=load(db,room)
     if not p:return
+    if action in ("pause","continue","end"):
+        log(p,{"pause":"屋主暫停討論","continue":"屋主繼續討論","end":"屋主結束討論"}[action])
     if action=="pause":p["owner_hold"]=True
     if action in ("end","continue"):p["owner_hold"]=False
     if p.get("wait") and (action!="message" or p["wait"]["until"]=="owner"):
@@ -231,7 +242,7 @@ def operate(db,room,seq,key,raw):
         if op=="submit":task["result"]=reason
         note="工作 "+str(task["id"])+" "+task["state"]+" · "+reason
     else:return "不支援的操作"
-    log(p,note)
+    log(p,names[key]+" · "+note)
     save(db,room,p)
     return "已執行 · "+note
 

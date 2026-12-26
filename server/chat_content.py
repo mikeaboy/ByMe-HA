@@ -6,6 +6,7 @@ import unicodedata
 
 SEPARATOR="\x1e"
 LIMIT=12000
+GROUP_LIMIT=120000
 MAX_JPEG=360000
 
 
