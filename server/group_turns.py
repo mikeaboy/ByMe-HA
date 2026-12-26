@@ -636,6 +636,7 @@ def context(db,room,floor,target,actor,mid,member_presence=None):
     if summarizing:
         prompt="只整理本輪討論結論，列出共識、分歧、未決問題、建議與下一步。沒有共識請明說。所有內容僅供整理，不執行任務或設備操作，不透露其他聊天室資料。"
         attachment=None
+    prompt+="引用本群訊息時用簡短說明加實際序號，例如「查看交接稿 #序號 第 7 項」。原文有網址請直接附上。不要猜測序號、項次或網址，不要把事件 ID 當作訊息序號。"
     transcript=prompt+"使用 send_message、send_file 或 send_image 回覆，reply_to 填 "+mid+"。you 是你，members 是本群住戶。\n"+header+"\n"+"\n".join(line for _,line in sorted(lines))
 
     if attachment:

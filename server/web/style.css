@@ -146,3 +146,8 @@ dialog .member .danger{width:auto;flex:none;padding:0 15px;margin:0}dialog .memb
  .chat header .group-heading{gap:3px}
  .chat header .group-heading>.avatar{display:none}
 }
+
+.message-ref{color:#075da2;text-decoration:underline;text-underline-offset:3px;font-weight:600}
+.mine .message-ref{color:inherit}
+.ref-target{outline:3px solid #e5a329;outline-offset:2px;border-radius:6px;scroll-margin-block:14px}
+.ref-line.ref-target{background:#ffe3a44d}

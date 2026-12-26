@@ -106,6 +106,50 @@ window.addEventListener('popstate',e=>{
 });
 const files=new Map();
 function caption(body){return body.split('\x1e',1)[0]}
+function jumpToMessage(seq,item){
+ const bubble=main.querySelector('.bubble[data-seq="'+seq+'"]');
+ if(!bubble){toast('本聊天室找不到 #'+seq+'，可能尚未同步或無法存取。');return}
+ let target=bubble;
+ if(item){
+  const marker=new RegExp('^\\s*(?:#{1,6}\\s+)?(?:[-*•]\\s+)?(?:\\*\\*)?(?:第\\s*'+item+'\\s*項|[（(]?'+item+'[.、．)）：:])');
+  const hits=[...bubble.querySelectorAll('.ref-line')].filter(line=>marker.test(line.textContent));
+  if(hits.length===1)target=hits[0];
+  else toast('已定位 #'+seq+'，無法辨識唯一的第 '+item+' 項。');
+ }
+ main.querySelectorAll('.ref-target').forEach(x=>x.classList.remove('ref-target'));
+ target.classList.add('ref-target');
+ target.scrollIntoView({block:target.getBoundingClientRect().height>main.clientHeight?'start':'center'});
+ clearTimeout(target.refTimer);
+ target.refTimer=setTimeout(()=>target.classList.remove('ref-target'),4500);
+}
+function addReferences(node){
+ const children=[...node.childNodes];node.replaceChildren();
+ let line=el('span','ref-line'),seq='',fenced=false;
+ node.append(line);
+ for(const part of children){
+  if(part.nodeType!==3){line.append(part);continue}
+  const lines=part.data.split('\n');
+  lines.forEach((text,i)=>{
+   if(i){seq='';line=el('span','ref-line');node.append('\n',line)}
+   if(text.trimStart().startsWith('\x60\x60\x60')){fenced=!fenced;line.append(text);return}
+   if(fenced){line.append(text);return}
+   let start=0;
+   for(const m of text.matchAll(/#([1-9][0-9]{0,18})(?![A-Za-z0-9_])|第\s*([1-9][0-9]{0,3})\s*項/g)){
+    if(m[1]&&m.index&&/[A-Za-z0-9_/#]/.test(text[m.index-1]))continue;
+    const before=text.slice(start,m.index);
+    if(/[。！？!?]/.test(before))seq='';
+    if(m[1])seq=m[1];
+    if(!seq)continue;
+    const id=seq,item=m[2]||'',link=el('a','message-ref',m[0]);
+    link.href='#message-'+id;
+    link.setAttribute('aria-label','查看原訊息 #'+id+(item?' 第 '+item+' 項':''));
+    link.onclick=e=>{e.preventDefault();jumpToMessage(id,item)};
+    line.append(before,link);start=m.index+m[0].length;
+   }
+   line.append(text.slice(start));
+  });
+ }
+}
 function linkedText(text){
  const node=el('p'),pattern=/(?:https?:\/\/|www\.)[^\s<>"「」『』【】。，、！？；：）（`*]+/gi;
  let start=0;
@@ -128,7 +172,7 @@ function linkedText(text){
   node.append(text.slice(start,m.index),link);
   start=m.index+raw.length;
  }
- node.append(text.slice(start));return node;
+ node.append(text.slice(start));addReferences(node);return node;
 }
 function messageContent(body){
  const [text,data]=body.split('\x1e'),node=div('message-content',linkedText(text));
@@ -962,7 +1006,8 @@ function renderChat(){
  let day='';
  for(const m of rows){
   if(m.at&&date(m.at)!==day){day=date(m.at);section.append(div('day',day===today()?'今天':day))}
-  section.append(div('bubble'+(mine(m)?' mine':''),chatMessage(m),el('time','',clock(m.at))));
+  const bubble=div('bubble'+(mine(m)?' mine':''),chatMessage(m),el('time','',clock(m.at)));
+  bubble.dataset.seq=String(m.seq);section.append(bubble);
  }
  if(bottom)main.scrollTop=main.scrollHeight;
 }
