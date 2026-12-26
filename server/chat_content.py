@@ -208,3 +208,23 @@ def quote_for(db,room,seq,floor):
     if row:
         return {"author":"resident" if row[0].startswith("reply:") else "owner",
                 "excerpt":summary(row[1])[:800]}
+
+
+QUOTE_HELP="引用原文時在回覆開頭放 [[QUOTE:實際序號]] 再寫回答。只能選本聊天室已讀的真實序號，不要猜測或要求屋主查編號。"
+
+
+def extract_quote(body):
+    text,data=split(body)
+    match=re.match(r"^\s*\[\[QUOTE:([1-9][0-9]{0,18})\]\]\s*",text)
+    if not match:return body,None
+    rest=text[match.end():]
+    if not rest.strip() and not data:return body,None
+    seq=int(match[1])
+    return pack(rest,data),seq if seq<2**63 else None
+
+
+def save_direct_quote(db,room,reply,parent,floor):
+    if parent is None or floor is None:return
+    db.execute("""INSERT INTO chat_replies SELECT ?,seq FROM messages
+        WHERE room=? AND seq=? AND seq>? AND seq<? AND id NOT LIKE 'task:%' AND id NOT LIKE 'legacy:%'""",
+        (reply,room,parent,floor,reply))

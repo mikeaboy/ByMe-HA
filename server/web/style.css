@@ -167,3 +167,13 @@ dialog .member .danger{width:auto;flex:none;padding:0 15px;margin:0}dialog .memb
 .reply-bar:not(:empty){display:flex;align-items:center;gap:6px;margin-bottom:6px}
 .reply-bar .reply-quote{flex:1;min-width:0}
 .reply-bar .reply-cancel{flex:none}
+
+.chat .return-jump{position:absolute;left:10px;bottom:calc(100% + 10px);z-index:1;padding:6px 10px;background:white;border:1px solid var(--border);font-size:13px;color:var(--teal);box-shadow:0 2px 8px #16333328}
+.chat .return-jump[hidden]{display:none}
+.chat .to-bottom,.chat .return-jump{max-width:46%}
+.bubble{touch-action:pan-y pinch-zoom;-webkit-touch-callout:none}
+.bubble.swipe-ready{box-shadow:inset 4px 0 var(--teal);background:#d8f5e888}
+.bubble.swipe-ready .message-content{transform:translateX(6px)}
+.bubble-meta time{padding:8px 0;cursor:pointer}
+.search-result{width:100%;display:grid;text-align:left;gap:4px;padding:12px 4px;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+.search-results{margin-top:10px}

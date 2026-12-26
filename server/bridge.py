@@ -20,16 +20,18 @@ class Relay:
     def tick(self, allow_send=True, min_seq=0):
         with closing(sqlite3.connect(self.session)) as src, closing(sqlite3.connect(self.store)) as db:
             # Reconcile once on startup, then copy only newly appended rows.
-            incoming = src.execute("""SELECT rowid,id,body FROM inbox
+            incoming = src.execute("""SELECT rowid,id,body,kind FROM inbox
                 WHERE rowid>? AND kind IN ('chat','notice') ORDER BY rowid LIMIT 100""",
                 (self.inbox_cursor,)).fetchall()
             if incoming:
                 with db:
-                    for _, mid, body in incoming:
+                    for _, mid, body,kind in incoming:
+                        body,parent=media.extract_quote(body) if kind=="chat" else (body,None)
                         reply = "reply:" + self.room + ":" + mid
-                        db.execute("""INSERT INTO messages(id,room,body)
+                        inserted=db.execute("""INSERT INTO messages(id,room,body)
                             SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM messages WHERE id=?)""",
                             (reply, self.room, body, reply))
+                        if inserted.rowcount:media.save_direct_quote(db,self.room,inserted.lastrowid,parent,min_seq)
                 self.inbox_cursor = incoming[-1][0]
             if not allow_send or src.execute("SELECT count(*) FROM subs WHERE expires>?", (time.time(),)).fetchone()[0] != 1:
                 return

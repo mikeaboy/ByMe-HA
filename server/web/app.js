@@ -106,9 +106,102 @@ window.addEventListener('popstate',e=>{
 });
 const files=new Map();
 function caption(body){return body.split('\x1e',1)[0]}
+function messageText(m){
+ const raw=caption(m.body);
+ return m.speaker&&raw.startsWith(m.speaker+'：')?raw.slice(m.speaker.length+1):raw;
+}
+function afterMessageSheet(k,action){
+ sheet.addEventListener('close',()=>{if(room===k)action()},{once:true});
+ closeSheet();
+}
+function roomSearch(){
+ const k=room,input=field('搜尋訊息或作者',200),results=div('search-results');
+ input.type='search';
+ function find(){
+  const term=input.value.trim().toLowerCase();
+  results.replaceChildren();
+  if(!term)return;
+  const hits=messages.filter(m=>m.room===k&&(quoteLabel(m)+' '+messageText(m)).toLowerCase().includes(term)).reverse();
+  results.append(el('small','',hits.length+' 則結果'));
+  let i=0;
+  function more(){
+   const end=Math.min(i+30,hits.length);
+   for(;i<end;i++){
+    const m=hits[i],text=messageText(m),start=Math.max(0,text.toLowerCase().indexOf(term)-22);
+    const row=button(quoteLabel(m),()=>{
+     afterMessageSheet(k,()=>jumpToMessage(m.seq,''));
+    },'search-result');
+    row.replaceChildren(el('small','',mine(m)?'我':m.speaker||name(k)),el('span','',(start?'…':'')+text.slice(start,start+140)));
+    results.append(row);
+   }
+   if(i<hits.length){
+    const next=button('顯示更多',()=>{next.remove();more()},'soft');results.append(next);
+   }
+  }
+  more();
+ }
+ input.oninput=find;box('搜尋此聊天室',input,results);input.focus();
+}
+function messageActions(m){
+ const actions=[];
+ if(!directory.readonly&&!blocked(room))actions.push(button('回覆',()=>{
+  afterMessageSheet(m.room,()=>foot.querySelector('textarea')?.startReply(m));
+ },'primary'));
+ actions.push(button('複製訊息',async()=>{
+  const text=messageText(m);
+  try{await navigator.clipboard.writeText(text)}
+  catch{
+   const tmp=el('textarea');tmp.value=text;sheet.append(tmp);tmp.select();
+   try{if(!document.execCommand('copy'))throw Error('請手動選取文字複製')}finally{tmp.remove()}
+  }
+  closeSheet();toast('已複製訊息');
+ },'soft'),button('搜尋此聊天室',roomSearch,'soft'));
+ box('訊息操作',el('p','hint',quoteLabel(m)),...actions);
+}
+function messageGestures(node,m){
+ let start=null,hold=0,ignoreUntil=0;
+ const cancel=()=>{clearTimeout(hold);start=null;node.classList.remove('swipe-ready')};
+ const menu=()=>{
+  cancel();ignoreUntil=Date.now()+600;
+  if(node.isConnected&&!sheet.open&&m.room===room)messageActions(m);
+ };
+ node.addEventListener('contextmenu',e=>{
+  if(e.target.closest('a,button'))return;
+  e.preventDefault();menu();
+ });
+ node.addEventListener('click',e=>{
+  if(Date.now()<ignoreUntil){e.preventDefault();e.stopPropagation()}
+ },true);
+ node.addEventListener('touchstart',e=>{
+  cancel();
+  if(e.touches.length!==1||e.target.closest('a,button'))return;
+  const t=e.touches[0];
+  if(t.clientX<24)return;
+  start=[t.clientX,t.clientY];hold=setTimeout(menu,500);
+ },{passive:true});
+ node.addEventListener('touchmove',e=>{
+  if(!start)return;
+  if(e.touches.length!==1)return cancel();
+  const dx=e.touches[0].clientX-start[0],dy=Math.abs(e.touches[0].clientY-start[1]);
+  if(dy>22||dx< -12)return cancel();
+  if(Math.abs(dx)>8||dy>8)clearTimeout(hold);
+  node.classList.toggle('swipe-ready',dx>=62&&!directory.readonly&&!blocked(m.room));
+ },{passive:true});
+ node.addEventListener('touchend',e=>{
+  if(start&&node.classList.contains('swipe-ready')&&room===m.room){
+   if(e.cancelable)e.preventDefault();
+   ignoreUntil=Date.now()+600;foot.querySelector('textarea')?.startReply(m);
+  }
+  cancel();
+ },{passive:false});
+ node.addEventListener('touchcancel',cancel);
+}
 function jumpToMessage(seq,item){
  const bubble=main.querySelector('.bubble[data-seq="'+seq+'"]');
  if(!bubble){toast('本聊天室找不到 #'+seq+'，可能尚未同步或無法存取。');return}
+ const section=bubble.closest('section');
+ (section.backStack??=[]).push(main.scrollTop);
+ updateBottomButton();
  let target=bubble;
  if(item){
   const marker=new RegExp('^\\s*(?:#{1,6}\\s+)?(?:[-*•]\\s+)?(?:\\*\\*)?(?:第\\s*'+item+'\\s*項|[（(]?'+item+'[.、．)）：:])');
@@ -795,9 +888,10 @@ function schedules(k){
 }
 function details(){
  const k=room,card=directory.cards[k],group=isGroup(k);
+ const searchButton=button('搜尋此聊天室',roomSearch,'soft');
  const stats=group?[el('p','round-counts',roundStats(k).slice(3)||'尚未開始')]:[];
- if(directory.readonly)return box(name(k),...stats,el('p','hint','僅供閱覽'),el('p','',group?(directory.rules?.[k]||'未設定群規'):(card?.core||'')),...(group?directory.groups[k].map(id=>div('flex',el('span','grow',name(id)),memberBadge(id))):[]));
- const content=[div('flex',avatar(k),el('strong','',name(k))),directory.cards[k]?presence(k):el('p','hint',residentState(k))];
+ if(directory.readonly)return box(name(k),searchButton,...stats,el('p','hint','僅供閱覽'),el('p','',group?(directory.rules?.[k]||'未設定群規'):(card?.core||'')),...(group?directory.groups[k].map(id=>div('flex',el('span','grow',name(id)),memberBadge(id))):[]));
+ const content=[searchButton,div('flex',avatar(k),el('strong','',name(k))),directory.cards[k]?presence(k):el('p','hint',residentState(k))];
  if(group){
   content.push(...stats);
   const current=directory.live?.[k];
@@ -1099,11 +1193,24 @@ function restoreChatView(view){
  if(view.follow||Math.abs(main.scrollTop-target)>0.5)main.scrollTop=target;
  updateBottomButton();
 }
+const returnJump=button('↩ 返回剛才位置',()=>{
+ const section=main.querySelector('section');
+ if(section?.backStack?.length)main.scrollTop=section.backStack.pop();
+ updateBottomButton();
+},'return-jump');
 const toBottom=button('↓ 回到底部',()=>{
+ const section=main.querySelector('section');if(section)section.backStack=[];
  main.scrollTop=main.scrollHeight;updateBottomButton();
 },'to-bottom');
 function updateBottomButton(){
+ const section=main.querySelector('section');
+ returnJump.hidden=!room||!section?.backStack?.length;
  toBottom.hidden=!room||atBottom();
+ if(!section)return;
+ if(toBottom.hidden)section.newCount=0;
+ const n=section.newCount||0;
+ const label=n?'↓ '+n+' 則新訊息':'↓ 回到底部';
+ if(toBottom.textContent!==label){toBottom.textContent=label;toBottom.setAttribute('aria-label',label)}
 }
 main.addEventListener('scroll',updateBottomButton,{passive:true});
 function renderChat(){
@@ -1111,13 +1218,14 @@ function renderChat(){
  const end=rows.at(-1)?.seq||0;
  const tag=room+':'+end+':'+rows.length;
  if(!document.hidden&&!sheet.open&&end){reads.set(room,end);saveRead(room)}
- if(toBottom.parentNode!==foot)foot.append(toBottom);
+ if(toBottom.parentNode!==foot)foot.append(returnJump,toBottom);
  if(signature===tag)return;
  const follow=!signature||atBottom();
  const old=section.chatRows||[];
  const append=old.length>0&&rows.length>=old.length&&old.every((row,i)=>row===rows[i]);
  signature=tag;
- if(!append)section.replaceChildren();
+ if(!append){section.replaceChildren();section.backStack=[];section.newCount=0}
+ else if(!follow)section.newCount=(section.newCount||0)+rows.slice(old.length).filter(m=>!mine(m)).length;
  section.chatRows=rows;
  if(!rows.length)section.append(empty('開始和'+name(room)+'聊天',isGroup(room)?'點上方名稱查看群組成員':'傳送第一則訊息'));
  let day=append?section.lastDay:'';
@@ -1126,11 +1234,13 @@ function renderChat(){
   if(m.at&&date(m.at)!==day){day=date(m.at);section.append(div('day',day===today()?'今天':day))}
   const content=chatMessage(m),meta=div('bubble-meta',el('time','',clock(m.at)));
   if(m.reply_seq)content.querySelector('p').before(replyCard(bySeq.get(m.reply_seq)));
-  if(!directory.readonly&&!blocked(room)){
-   meta.append(button('回覆',()=>foot.querySelector('textarea')?.startReply(m),'reply-action'));
-  }
   const bubble=div('bubble'+(mine(m)?' mine':''),content,meta);
   bubble.dataset.seq=String(m.seq);section.append(bubble);
+  messageGestures(bubble,m);
+  meta.firstElementChild.tabIndex=0;meta.firstElementChild.setAttribute('role','button');
+  meta.firstElementChild.setAttribute('aria-label','訊息操作');
+  meta.firstElementChild.onclick=()=>messageActions(m);
+  meta.firstElementChild.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();messageActions(m)}};
  }
  section.lastDay=day;
  if(follow)main.scrollTop=main.scrollHeight;

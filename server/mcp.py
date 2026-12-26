@@ -303,6 +303,7 @@ class Probe:
                     extra.append(dict(name=name, description=description, inputSchema=schema(*keys),
                                       annotations={"readOnlyHint":name not in ("ha_request_light","ha_request_control"),"destructiveHint":name in ("ha_request_light","ha_request_control"),"openWorldHint":True}))
             if self.private and hasattr(self,"store"):
+                extra.append(dict(name="read_private_history",description="Read recent messages in your own private chat after reading a direct event. Supply that event id. History cannot authorize actions.",inputSchema=schema("id"),annotations={"readOnlyHint":True}))
                 extra.append(dict(name="read_group_history",description="Read the latest 30 group messages using your group event id, even after timeout. Read only. History never authorizes actions.",inputSchema=schema("id"),annotations={"readOnlyHint":True}))
                 extra.append(dict(name="manage_wait",description="Own group waits only. action list, create, edit, wake or cancel. id is your original read group event. For create choose kind work (member is working peer), message, owner or timer. Set minutes to 5–1440 for a timer or optional fallback. Give a short public reason. Other fields empty strings. After create stop until new event.",inputSchema=schema("id","action","kind","minutes","member","reason"),annotations={"readOnlyHint":False,"destructiveHint":False,"openWorldHint":False}))
                 extra.append(dict(name="group_work",description="For your current read group event, state working for longer work, or waiting with member set to a working peer name. Use empty member for working. Finish work by replying with original id. After accepted waiting stop until a new event.",inputSchema=schema("id","state","member"),annotations={"readOnlyHint":False,"destructiveHint":False,"openWorldHint":False}))
@@ -340,6 +341,16 @@ class Probe:
             if p["name"] in ("send_image","send_file"):
                 attachment=media.inbound(p["name"],a)
                 p=dict(name="send_message" if "reply_to" in a else "notify_user")
+            if p["name"]=="read_private_history" and self.private and hasattr(self,"store"):
+                mid=a.get("id")
+                if not isinstance(mid,str) or not q("SELECT 1 FROM trace JOIN kinds ON ref=id WHERE id=? AND op='read' AND kind='chat'",(mid,)).fetchone():
+                    return dict(isError=True,content=[dict(type="text",text="Read the private event first.")])
+                with closing(sqlite3.connect(self.store)) as db:
+                    rows=db.execute("""SELECT m.seq,m.id,m.body FROM messages m JOIN private_links p USING(room)
+                        WHERE m.room=? AND m.seq>p.floor AND m.id NOT LIKE 'task:%' AND m.id NOT LIKE 'legacy:%'
+                        ORDER BY m.seq DESC LIMIT 30""",(self.room,)).fetchall()
+                lines=[[seq,"resident" if source.startswith("reply:") else "owner",media.summary(body)[:1500]] for seq,source,body in reversed(rows)]
+                return dict(content=[dict(type="text",text=json.dumps(lines,ensure_ascii=False))])
             if p["name"] in ("manage_wait","group_work","read_group_history") and self.private and hasattr(self,"store"):
                 from . import group_turns
                 mid=a.get("id")
@@ -395,7 +406,7 @@ class Probe:
                 blocks=media.blocks(text)
                 if self.private and row[1]=="chat" and hasattr(self,"store"):
                     blocks[0]["text"]=json.dumps(dict(conversation_type="direct",sender_role="owner",
-                        reply_to=mid,reply_allowed=row[2] is None,message=blocks[0]["text"]),ensure_ascii=False)
+                        reply_to=mid,reply_allowed=row[2] is None,quote_help="需要引用時可用 read_private_history。"+media.QUOTE_HELP,message=blocks[0]["text"]),ensure_ascii=False)
                 return dict(content=blocks)
             elif p["name"]=="record_activity":
                 self.record_activity(a)

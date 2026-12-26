@@ -82,6 +82,29 @@ class TestAgy(unittest.TestCase):
         self.message("group","group:room")
         self.assertEqual(group_turns.ready_jobs(self.db),[])
 
+    def test_resident_chooses_quote(self):
+        self.start_round(6,False)
+        private=self.message("secret","direct:unrelated")
+        self.answer(self.other,f"[[QUOTE:{private}]] 沒有引用")
+        self.assertFalse(self.db.execute("SELECT 1 FROM chat_replies").fetchone())
+        self.answer(self.key,f"[[QUOTE:{self.round_id}]] 原文回覆")
+        row=self.db.execute("SELECT parent,body FROM chat_replies JOIN messages USING(seq)").fetchone()
+        self.assertEqual(row,(self.round_id,"A：原文回覆"))
+        from server import chat_content
+        with self.db:
+            chat_content.save_direct_quote(self.db,self.key,private+20,private,0)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM chat_replies").fetchone()[0],1)
+
+    def test_private_quote(self):
+        a=self.pair()
+        first=self.message("old")
+        self.post(a,"reply",id=self.post(a)["id"],text="好")
+        self.message("請引用")
+        job=self.post(a)
+        self.assertIn("QUOTE",job["text"])
+        self.post(a,"reply",id=job["id"],text=f"[[QUOTE:{first}]] 回覆")
+        self.assertEqual(self.db.execute("SELECT parent,body FROM chat_replies JOIN messages USING(seq)").fetchone(),(first,"回覆"))
+
     def test_reply_api(self):
         import uuid
         token=self.pair(groups=True)
