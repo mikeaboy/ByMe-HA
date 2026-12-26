@@ -106,8 +106,32 @@ window.addEventListener('popstate',e=>{
 });
 const files=new Map();
 function caption(body){return body.split('\x1e',1)[0]}
+function linkedText(text){
+ const node=el('p'),pattern=/(?:https?:\/\/|www\.)[^\s<>"「」『』【】。，、！？；：）（`*]+/gi;
+ let start=0;
+ for(const m of text.matchAll(pattern)){
+  if(m.index&&/[a-z0-9_@]/i.test(text[m.index-1]))continue;
+  let raw=m[0].replace(/[.,;:!?']+$/,'');
+  const pairs={')':'(',']':'[','}':'{'};
+  while(pairs[raw.at(-1)]){
+   const close=raw.at(-1);
+   if(raw.split(close).length<=raw.split(pairs[close]).length)break;
+   raw=raw.slice(0,-1).replace(/[.,;:!?']+$/,'');
+  }
+  if(raw.includes('\\'))continue;
+  let url;
+  try{url=new URL(/^www\./i.test(raw)?'https://'+raw:raw)}catch{continue}
+  if(!url.hostname||url.username||url.password||url.port==='0')continue;
+  const link=el('a','',raw);
+  link.href=url.href;link.target='_blank';link.rel='noopener noreferrer';
+  link.style.cssText='color:inherit;text-decoration:underline;overflow-wrap:anywhere';
+  node.append(text.slice(start,m.index),link);
+  start=m.index+raw.length;
+ }
+ node.append(text.slice(start));return node;
+}
 function messageContent(body){
- const [text,data]=body.split('\x1e'),node=div('message-content',el('p','',text));
+ const [text,data]=body.split('\x1e'),node=div('message-content',linkedText(text));
  if(!data)return node;
  const named=data.startsWith('!'),cut=data.indexOf('|');
  const filename=named?data.slice(1,cut):'ByMe.jpg',raw=named?data.slice(cut+1):data;
