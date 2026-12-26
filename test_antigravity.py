@@ -1144,3 +1144,63 @@ class TestAgy(unittest.TestCase):
             self.assertIn("正在生成回覆",data[self.key])
             self.assertNotIn("private-content",str(data))
             self.assertNotIn(token,str(data))
+
+class ReminderTests(unittest.TestCase):
+    setUp=TestAgy.setUp
+    card=TestAgy.card
+    pair=TestAgy.pair
+    post=TestAgy.post
+    message=TestAgy.message
+    create='[[REMIND:{"action":"create","minutes":5,"note":"check"}]]'
+
+    def request(self,a,text):
+        self.message("request")
+        job=self.post(a)
+        self.assertTrue(job["reminders"])
+        self.assertTrue(self.post(a,"reply",id=job["id"],text=text)["ok"])
+        return self.db.execute("SELECT body FROM messages ORDER BY seq DESC LIMIT 1").fetchone()[0]
+
+    def test_controls(self):
+        a=self.pair()
+        self.assertIn("未建立",self.request(a,self.create.replace(":5",":1")))
+        self.assertIn("已設定",self.request(a,self.create))
+        self.assertIn("已有",self.request(a,self.create))
+        self.assertIn("check",self.request(a,'[[REMIND:{"action":"list"}]]'))
+        self.assertIn("取消",self.request(a,'[[REMIND:{"action":"cancel"}]]'))
+        self.assertIn("沒有",self.request(a,'[[REMIND:{"action":"list"}]]'))
+
+    def test_once(self):
+        a,b=self.pair(),self.pair(self.other)
+        self.request(a,self.create)
+        self.assertEqual(self.post(a),{})
+        with self.db:agy.install(self.db)
+        with patch("time.time",return_value=time.time()+301):
+            self.assertEqual(self.post(b),{})
+            wake=self.post(a)
+            self.assertTrue(wake["wakeup"])
+            self.assertEqual(self.post(a),{})
+            self.assertTrue(self.post(a,"reply",id=wake["id"],text="done")["ok"])
+            self.assertEqual(self.post(a),{})
+            self.assertFalse(self.post(a,"reply",id=wake["id"],text="dup")["ok"])
+
+    def test_revoke(self):
+        a=self.pair()
+        self.request(a,self.create)
+        self.d.change(dict(op="agy_revoke",room=self.key))
+        self.assertFalse(self.db.execute("SELECT * FROM cli_reminders").fetchall())
+
+    def test_group_pause(self):
+        a=self.pair(groups=True)
+        self.message("remind","group:room")
+        group_turns.advance(self.links,next(j for j in group_turns.ready_jobs(self.db) if j[2]==self.key))
+        job=self.post(a)
+        self.assertTrue(self.post(a,"reply",id=job["id"],text=self.create)["ok"])
+        self.message("next","group:room")
+        with self.db:self.db.execute("UPDATE round_control SET state='paused'")
+        with patch("time.time",return_value=time.time()+301):
+            self.assertEqual(self.post(a),{})
+            with self.db:self.db.execute("UPDATE round_control SET state='open'")
+            wake=self.post(a)
+            self.assertTrue(wake["wakeup"])
+            self.assertTrue(self.post(a,"reply",id=wake["id"],text="done")["ok"])
+            self.assertEqual(self.db.execute("SELECT room FROM messages WHERE body LIKE '%⏰%'").fetchone()[0],"group:room")

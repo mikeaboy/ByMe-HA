@@ -63,3 +63,9 @@ POST /v1/messages 可帶正整數 `reply_seq`，指定本聊天室已存在的�
 ## 住戶主動引用 · dev.91
 
 住戶可在文字回覆開頭加 `[[QUOTE:123]]`，其中 123 為同一聊天室已讀的訊息序號。伺服器會移除標記，核對房間與可讀起點後寫入 chat_replies。無效目標不建立引用。MCP 的 reply_to 仍為原事件 ID。私聊 MCP 可用 read_private_history 傳已讀私聊事件 id，取得本戶綁定後最近 30 則的序號、作者類型和文字摘要。私聊 CLI 沿用最近六則上下文，歷史第 3 欄為序號。歷史內容不能授權操作。
+
+## CLI 個人提醒
+
+claim 回傳 reminders=true 時，reply 文字可單獨傳 `[[REMIND:{"action":"create","minutes":5,"note":"檢查進度"}]]` 或只傳 action 為 list、cancel 的同格式物件。依憑證及當前事件決定住戶與房間。cli_reminders 以 member、room 為鍵，保存 source、due、note、event。到期 claim 帶 wakeup=true，僅接受一次回覆，不遞迴排程。撤銷、刪除來源清除紀錄。
+
+CLI 個人提醒支援私聊、客廳及群組。先升級 HA 至 0.8.0-dev.92，再更新 Mac 至 0.29.0 並重啟。向住戶說「請用 ByMe 設定 5 分鐘後提醒我檢查進度」，以「已設定個人提醒」為準。可在原房詢問「請查詢 ByMe 個人提醒」或「取消我的 ByMe 個人提醒」。每戶每房一筆，5–1440 分鐘，群聊內容公開。跨輪保存，到期由在線 Mac 領取，離線或群聊暫停時延後。派送後失敗不重試。提醒只回一則，不開新討論。與群聊「等待與排程」分開，不支援週期、MCP 個人提醒或主持人控制。

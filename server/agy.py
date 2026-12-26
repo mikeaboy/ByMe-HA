@@ -7,6 +7,7 @@ import secrets
 import sqlite3
 import time
 
+from . import reminders
 from . import chat_content as media
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS agy(
@@ -24,6 +25,7 @@ ISSUES={"workspace":"工作區授權失敗（401）","login":"請重新確認登
 
 def install(db):
     db.execute(SCHEMA)
+    reminders.install(db)
     db.execute("""CREATE TABLE IF NOT EXISTS cli_progress(
         room TEXT PRIMARY KEY,phase TEXT,issue TEXT,replied REAL)""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS forget_cli_progress AFTER DELETE ON cards
@@ -81,6 +83,10 @@ def manage(db, room, op, groups=False, owner=None, provider="agy"):
         db.execute("DELETE FROM round_reentry WHERE member=?",(room,))
     db.execute("DELETE FROM group_turns WHERE member=? AND (wait_for IS NULL OR ?)",(room,op!="agy_resume"))
     db.execute("DELETE FROM turn_results WHERE member=?",(room,))
+    if op!="agy_resume":
+        db.execute("DELETE FROM cli_reminders WHERE member=?",(room,))
+    else:
+        db.execute("DELETE FROM cli_reminders WHERE member=? AND event IS NOT NULL",(room,))
     db.execute("DELETE FROM agy WHERE room=?",(room,))
     if op=="agy_revoke":
         db.execute("DELETE FROM cli_progress WHERE room=?",(room,))
@@ -125,6 +131,7 @@ def presence(store):
 
 
 def finish(db,key,status,now):
+    db.execute("DELETE FROM cli_reminders WHERE member=? AND event IS NOT NULL",(key,))
     db.execute("""UPDATE agy SET event=NULL,target=NULL,seq=NULL,deadline=0,
                   status=?,changed=? WHERE room=?""",(status,now,key))
 
@@ -178,6 +185,11 @@ def exchange(store,secret,body,member_presence=None):
         if op in ("reply","fail"):
             mid=row["event"]
             if not mid or mid!=body.get("id") or now>=row["deadline"]:return {"ok":False}
+            if mid.startswith("wake-"):
+                ok=op=="reply" and reminders.deliver(db,row,media.text_only(body.get("text"),5000))
+                turns.journal(db,key,"個人提醒已送達" if ok else "個人提醒未送達")
+                finish(db,key,"已回覆" if ok else "提醒未送達",now)
+                return {"ok":ok}
             group=row["target"]!=key
             if op=="fail":
                 if group:db.execute("DELETE FROM group_turns WHERE event=? AND member=?",(mid,key))
@@ -192,6 +204,10 @@ def exchange(store,secret,body,member_presence=None):
                 finish(db,key,label,now)
                 return {"ok":True}
             text=media.text_only(body.get("text"),5000)
+            reminder=text.strip().startswith("[[REMIND:")
+            if reminder:
+                db.execute("SAVEPOINT reminder")
+                text=reminders.command(db,row,text.strip(),now)
             if group:
                 try:
                     ok=bool(row["groups_enabled"] and turns.publish(db,key,mid,text))
@@ -205,6 +221,8 @@ def exchange(store,secret,body,member_presence=None):
                     text,parent=media.extract_quote(text)
                     sent=db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?)",("reply:"+key+":"+mid,key,text))
                     media.save_direct_quote(db,key,sent.lastrowid,parent,row["floor"])
+            if reminder and not ok:
+                db.execute("ROLLBACK TO reminder")
             if group and text.strip().startswith("[[WAIT:") and text.strip().endswith("]]"):
                 if not ok:
                     db.execute("DELETE FROM group_turns WHERE event=?",(mid,))
@@ -224,6 +242,9 @@ def exchange(store,secret,body,member_presence=None):
             AND m.id NOT LIKE 'task:%' AND m.id NOT LIKE 'legacy:%' ORDER BY m.seq LIMIT 1""",
             (key,row["cursor"],now-300)).fetchone()
         card=json.loads(row["data"])
+        if not item:
+            wake=reminders.claim(db,row,card,now)
+            if wake:return wake
         if item:
             attachment=media.split(item["body"])[1]
             target,seq,mid=key,item["seq"],secrets.token_hex(16)
@@ -255,7 +276,7 @@ def exchange(store,secret,body,member_presence=None):
         db.execute("UPDATE cli_progress SET phase=NULL,issue=NULL WHERE room=?",(key,))
         db.execute("""UPDATE agy SET event=?,target=?,seq=?,deadline=?,status='處理中',changed=? WHERE room=?""",
                    (mid,target,seq,now+(1800 if long_work else 300),now,key))
-        job=dict(id=mid,kind="direct" if target==key else "group",card=card,text=text)
+        job=dict(reminders=True,id=mid,kind="direct" if target==key else "group",card=card,text=text)
         if long_work:job["work_seconds"]=1800
         if attachment and body.get("attachments") is True:job["attachment"]=attachment
         return job
