@@ -1015,6 +1015,94 @@ function schedules(k){
  }
  box('等待與排程',...rows,button('返回群組資訊',details,'soft'));
 }
+async function projectBoard(k){
+ const term=directory.projects?.[k]?.term;
+ if(!term||room!==k||directory.readonly)return;
+ const request=async fields=>(await api('directory',{op:'project_board',room:k,term,...fields})).value;
+ let data=await request({}),page=0,query='',cursor=0,results,offset=0;
+ const tabs=['進度與交接','決策、問題與驗收','摘要版本','原文搜尋','用量與異常'];
+ const valid=()=>room===k&&sheet.open&&directory.projects?.[k]?.term===term;
+ const jump=n=>button('查看原文',()=>afterMessageSheet(k,()=>jumpToMessage(n,'')),'soft');
+ const text=s=>el('p','',s);
+ const stamp=t=>t?at(t).toLocaleString('zh-TW',{hour12:false}):'舊版';
+ async function update(fields,tab){
+  data=await request({revision:data.revision,...fields});offset=0;
+  if(valid()){page=tab;render();toast('已儲存')}
+ }
+ function edit(title,value,limit,save){
+  const area=ruleArea(value),scroll=sheet.scrollTop;
+  area.maxLength=limit;area.placeholder='請填寫內容';area.setAttribute('aria-label',title);
+  const cancel=()=>{render();sheet.scrollTop=scroll};
+  box(title,area,div('flex',button('取消',cancel,'soft'),button('儲存',()=>{
+   if(!area.value.trim())throw Error('請填寫內容');
+   return save(area.value.trim());
+  },'primary')));
+ }
+ function note(kind,source,value='',index){
+  edit(kind,value.slice(0,300),300,t=>update({action:'note',kind,source,text:t,index,closed:data.notes[index]?.closed||false},1));
+ }
+ async function find(before){
+  results=await request({action:'search',query,before});cursor=before;
+  if(valid()){page=3;render()}
+ }
+ async function archived(n){
+  data=await request({offset:n});offset=n;if(valid())render()
+ }
+ function render(){
+  if(!valid())return;
+  const nav=el('select');nav.setAttribute('aria-label','看板分頁');
+  tabs.forEach((name,i)=>nav.add(new Option(name,i,false,i===page)));
+  nav.onchange=()=>{page=Number(nav.value);render()};
+  const rows=[div('chat-mode',nav)];
+  if(page===0){
+   rows.push(el('strong','',data.goal),text('主持人 · '+data.chair),text(data.waiting?'等待 · '+data.waiting:'目前沒有主持人設定的等待'),
+    el('strong','',data.stale?'摘要待更新，請以工作紀錄為準':'目前進度'),text(data.brief?.text||'尚無摘要'));
+   const active=data.tasks.filter(t=>t.state!=='已完成');
+   rows.push(el('strong','','進行中的工作 · '+active.length));
+   for(const t of active)rows.push(text(t.who+' · '+t.state+' · '+t.title+(t.result?'｜'+t.result:'')));
+   rows.push(el('strong','','最近交接與操作'),...data.history.slice().reverse().map(x=>el('p','hint',x)));
+   rows.push(el('strong','','已完成工作'));
+   for(const t of data.archive)rows.push(text(t.who+' · '+t.title+'｜'+t.result));
+   if(offset)rows.push(button('上一頁',()=>archived(offset-20),'soft'));
+   if(data.more)rows.push(button('下一頁',()=>archived(offset+20),'soft'));
+  }else if(page===1){
+   rows.push(button('從原文新增',()=>find(0),'primary'));
+   data.notes.forEach((n,index)=>{
+    const close=n.closed?'重新開啟':n.kind==='問題'?'已解決':'封存';
+    rows.push(el('strong','',n.kind+(n.closed?' · 已結束':'')),text(n.text),
+     div('flex',jump(n.source),button('修正',()=>note(n.kind,n.source,n.text,index),'soft'),
+      button(close,()=>update({...n,index,action:'note',closed:!n.closed},1),'soft')));
+   });
+  }else if(page===2){
+   const correct=value=>edit('修正目前摘要',value,800,t=>update({action:'correct',current:data.brief?.at||0,text:t},2));
+   rows.push(button('修正目前摘要',()=>correct(data.brief?.text||''),'primary'));
+   for(const v of data.versions)rows.push(el('strong','',v.author+' · '+stamp(v.at)),text(v.text),
+     div('flex',jump(v.through),button('以此版修正',()=>correct(v.text),'soft')));
+  }else if(page===3){
+   const input=field('搜尋本群原文',100);input.value=query;
+   const search=()=>{query=input.value.trim();return find(0)};
+   rows.push(div('flex',input,button('搜尋',search,'primary')));
+   if(results&&!results.rows.length)rows.push(text('找不到符合的訊息'));
+   for(const m of results?.rows||[]){
+    const menu=el('details','',el('summary','','記為專案資料'),
+     ...['決策','問題','驗收條件'].map(kind=>button(kind,()=>note(kind,m.seq,m.text),'soft')));
+    rows.push(el('strong','',m.who),text(m.text.slice(0,240)),jump(m.seq),menu);
+   }
+   if(cursor)rows.push(button('回最新',()=>find(0),'soft'));
+   if(results?.before)rows.push(button('更早訊息',()=>find(results.before),'soft'));
+  }else{
+   rows.push(el('p','hint','本群最近 500 次讀取或領取的文字量。未含附件，模型 Token 用量未知。'));
+   for(const s of data.stats)rows.push(el('strong','',s.who+' · '+s.mode+' · '+s.count+' 次'),
+    text(s.chars.toLocaleString()+' 字，單次最高 '+s.peak+' 字，超出預算 '+s.over+' 次，精簡 '+s.shortened+' 次'));
+   if(!data.stats.length)rows.push(text('尚無讀取紀錄'));
+   rows.push(el('strong','','近期異常'),...(data.anomalies||[]).slice().reverse().map(text));
+  }
+  rows.push(button('重新整理',async()=>{data=await request({offset});if(valid())render()},'soft'),button('返回主持設定',()=>chairPanel(k),'soft'));
+  box('專案看板',...rows)
+ }
+ render()
+}
+
 function chairPanel(k){
  const p=directory.projects?.[k],area=ruleArea(p?.goal||'');
  area.placeholder='例如：完成可驗收的 5 秒樣片，附檔案與測試結果';
@@ -1030,9 +1118,9 @@ function chairPanel(k){
  const rows=[el('strong','','目標與驗收標準'),area,picker,button('儲存',()=>{
   if(!area.value.trim())throw Error('請填寫目標');
   return save({goal:area.value.trim(),host:picker.value});
- }),el('p','hint','儲存後傳送群聊訊息開始。更改目標會保留原工作。')];
+ }),el('p','hint','儲存後傳送群聊訊息開始。更改目標保留工作，封存決策並清除目前摘要。')];
  if(p){
-  rows.unshift(el('p','',p.phase+' · '+p.chair+'　副主持 '+p.deputy));
+  rows.unshift(button('專案看板',()=>projectBoard(k),'soft'),el('p','',p.phase+' · '+p.chair+'　副主持 '+p.deputy));
   if(p.waiting)rows.push(el('p','',p.waiting+' · 等待'+p.until),button('改為屋主暫停',async()=>{
    await change({op:'discussion_pause',room:k,seq:directory.live[k].round_seq});closeSheet();
   },'soft'));
@@ -1040,8 +1128,8 @@ function chairPanel(k){
    rows.push(el('p','',t.id+' · '+t.who+' · '+t.state+'\n'+t.title+'\n'+t.result));
    if(t.state==='待驗收')rows.push(div('flex',...[true,false].map(accept=>button(accept?'通過':'退回',()=>save({review:t.id,result:t.result,accept}),'soft'))));
   }
-  rows.push(el('strong','','最近紀錄'),...p.history.slice().reverse().map(x=>el('p','hint',x)),
-   button('停用並清除主持資料',()=>confirmAction('清除目標、工作與主持紀錄？','保留聊天訊息。',()=>save({goal:''})),'danger'));
+  rows.push(el('strong','','最近紀錄'),...p.history.slice(-5).reverse().map(x=>el('p','hint',x)),
+   button('停用並清除主持資料',()=>confirmAction('清除目標、工作、決策、摘要版本與用量紀錄？','保留聊天訊息。',()=>save({goal:''})),'danger'));
  }
  box('目標與主持人',...rows);
 }

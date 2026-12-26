@@ -1522,3 +1522,119 @@ class ChairTests(unittest.TestCase):
         with self.db:
             self.db.execute("UPDATE discussions SET participants=?",(json.dumps([self.key,self.other,third]),))
         self.assertEqual(transcript().count("連續發言"),6)
+
+    def board(self,**kwargs):
+        return self.d.change(dict(op="project_board",room=self.room,term=self.term,**kwargs))
+
+    def test_project_board_source_revision_and_isolation(self):
+        from server import chairs
+        self.setup_team()
+        note=dict(action="note",revision=0,source=self.round_id,text="採用甲方案",kind="決策")
+        self.assertEqual(self.board(**note)["notes"][0]["text"],"採用甲方案")
+        with self.assertRaises(ValueError):self.board(**note)
+        other=self.message("私密")
+        with self.assertRaises(ValueError):self.board(**dict(note,revision=1,source=other))
+        self.assertEqual(self.board(action="search",source=other)["rows"],[])
+        mid=self.db.execute("SELECT event FROM group_turns WHERE member=?",(self.key,)).fetchone()[0]
+        self.assertIn("採用甲方案",chairs.prompt(self.db,self.room,self.round_id,mid))
+        self.assertNotIn("採用甲方案",chairs.prompt(self.db,self.room,self.round_id,mid,self.round_id))
+        result=self.board(**dict(note,revision=1,index=0,closed=True))
+        self.assertTrue(result["notes"][0]["closed"])
+        self.assertNotIn("採用甲方案",chairs.prompt(self.db,self.room,self.round_id,mid))
+
+    def test_version_limit_and_stale(self):
+        self.setup_team()
+        now=0
+        for i in range(22):
+            result=self.board(action="correct",text="進度"+str(i),revision=i,current=now)
+            now=result["brief"]["at"]
+        self.assertEqual(len(result["versions"]),20)
+        self.assertEqual(result["versions"][-1]["text"],"進度2")
+        self.assertFalse(result["stale"])
+        with self.assertRaises(ValueError):self.board(action="correct",text="錯誤",revision=22,current=0)
+        for i in range(4):self.message("新進度",self.room)
+        self.assertTrue(self.board()["stale"])
+
+    def test_archive_and_new_task(self):
+        from server import chairs
+        self.setup_team()
+        with self.db:
+            p=chairs.load(self.db,self.room)
+            p["tasks"]=[dict(id=i,who=self.key,state="已完成",title=str(i),result="成果") for i in range(1,22)]
+            chairs.save(self.db,self.room,p)
+        self.assertTrue(self.board()["more"])
+        self.assertEqual(self.board(offset=20)["archive"][0]["id"],1)
+        self.do(self.key,"assign",member="B")
+        self.assertEqual(next(t for t in self.board()["tasks"] if t["state"]=="待接受")["id"],22)
+        self.assertTrue(self.board()["stats"])
+        self.d.change(dict(op="chair_config",room=self.room,term=self.term,goal=""))
+        self.assertFalse(self.db.execute("SELECT 1 FROM project_archive").fetchone())
+        self.assertFalse(self.db.execute("SELECT 1 FROM project_usage").fetchone())
+
+    def test_prompt_role_filter_and_handoff(self):
+        from server import chairs
+        self.setup_team()
+        with self.db:
+            p=chairs.load(self.db,self.room)
+            p["tasks"]=[dict(id=i,who=k,state="受阻",title=t,source=self.round_id)
+                        for i,k,t in [(1,self.key,"主持人專項"),(2,self.other,"成員專項")]]
+            chairs.save(self.db,self.room,p)
+        def prompt(key):
+            mid=self.db.execute("SELECT event FROM group_turns WHERE member=?",(key,)).fetchone()[0]
+            return chairs.prompt(self.db,self.room,self.round_id,mid)
+        self.assertIn("主持人專項",prompt(self.key))
+        self.assertNotIn("主持人專項",prompt(self.other))
+        self.assertIn("成員專項",prompt(self.other))
+        with self.db:
+            chairs.tick(self.db,{self.other:"online"})
+            with patch("time.time",return_value=time.time()+62):
+                chairs.tick(self.db,{self.other:"online"})
+        self.assertIn("主持人專項",prompt(self.other))
+        self.assertIn("handoff",prompt(self.other))
+
+    def test_history_page_and_keyword(self):
+        self.setup_team()
+        for i in range(36):self.message("素材"+str(i),self.room)
+        mid=self.db.execute("SELECT event FROM group_turns WHERE member=?",(self.key,)).fetchone()[0]
+        def history(**fields):
+            return json.loads(group_turns.history(self.db,self.key,mid,fields))
+        page=history(query="素材")
+        self.assertEqual(len(page["history"]),30)
+        self.assertEqual(len(history(query="素材",before=page["before"])["history"]),6)
+        seq=page["history"][0][0]
+        self.assertEqual(history(source=seq)["history"],page["history"][:1])
+        self.assertIsNone(group_turns.history(self.db,self.other,mid))
+
+    def test_cli_stop_reason_separate_from_failed_turn(self):
+        self.setup_team()
+        token=self.tokens[self.key]
+        job=self.post(token)
+        self.post(token,"fail",id=job["id"],reason="model")
+        self.assertEqual(self.links.presence()[self.key],"online")
+        self.post(token,"stop",reason="local")
+        info=self.d.snapshot()["live"][self.key]
+        self.assertEqual(info["label"],"已停止")
+        self.assertIn("本機結束待命",info["detail"])
+        self.assertIn("上次回覆：指定模型不可用",info["detail"])
+
+    def test_project_usage_keeps_latest_500_only(self):
+        from server import project_memory
+        self.setup_team()
+        with self.db:
+            for i in range(501):
+                project_memory.usage(self.db,self.room,self.key,"文"*(1 if i==0 else 20),15,"主持",True)
+        stats=self.board()["stats"][0]
+        self.assertEqual(stats["count"],500)
+        self.assertEqual(stats["chars"],10000)
+        self.assertEqual(stats["over"],500)
+        self.assertEqual(stats["shortened"],500)
+
+    def test_manual_correction_survives_old_agent_result(self):
+        from server import chairs
+        self.setup_team()
+        current=self.board(action="correct",revision=0,current=0,text="屋主核對")
+        with self.db:
+            result=chairs.update_brief(self.db,self.room,self.round_id,self.key,
+                dict(term=self.term,through=self.round_id,brief="舊資料"))
+        self.assertFalse(result)
+        self.assertEqual(self.board()["brief"],current["brief"])

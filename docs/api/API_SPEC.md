@@ -1,5 +1,11 @@
 # 裝置 HTTP 契約
 
+## 專案記憶 · dev.102
+
+具寫入權限的屋主裝置向 POST /v1/directory 傳 op=project_board、room、當屆 term。action 預設 view，回傳 notes、revision、brief、versions、stale、tasks、archive、stats、anomalies 與近期 history。offset 為封存位移。search 接受 query、before、source，回傳 rows 及 before。note 需 revision、kind（決策、問題、驗收條件）、text、同群 source，可帶 index、closed。correct 需 revision、current（最新 brief.at，缺值用 0）、text。版本衝突回 400，重新讀取後再編輯。
+
+MCP read_group_history 及 CLI history 接受原事件 id、可選 query、before、source，沿用目前成員資格及原本可讀範圍，每頁最多 30 則，before 為 0 表示沒有下一頁。個人工作與主持全覽分開組裝。文字軟預算依聊天、一般、主持、交接、總結為 4000、6000、10000、12000、20000 字。先保留必要指令、問題、接續原文。project_usage 每群保留 500 筆計量，project_archive 封存完成工作，主持紀錄清除時一併移除。CLI stop 可附原因代碼，未識別的代碼不保存。
+
 ## 群組 · dev.80
 
 有回合的群組在 `live[room].round_counts` 提供發言名稱到訊息數的映射。未發言的現有 AI 由用戶端補零。每輪以 discussions.seq 對應 group_sources.target，預算另看 used 和 cap。群組活動僅引用相同事件的 CLI 進度。

@@ -191,6 +191,15 @@ class Directory:
                 self.links.disconnect(body["room"])
             if op in ("task_create","task_approve") and (not self.links or self.links.presence().get(body.get("room") if isinstance(body.get("room"),str) else "")!="online"):
                 raise ValueError("住戶尚未待命，請先確認訂閱。")
+            if op=="project_board":
+                from . import project_memory
+                room=body.get("room")
+                if not isinstance(room,str) or not room.startswith("group:") or room not in self.rooms:
+                    raise ValueError("請選擇群組")
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    result=project_memory.board(db,room,body)
+                return result
             if op=="chair_config":
                 from . import chairs
                 room=body.get("room")

@@ -20,7 +20,13 @@ PHASES={"auth":"檢查 ChatGPT 登入","launch":"啟動 Codex","thread":"等待 
         "accepted":"Codex 已接收訊息，等待模型回覆","generating":"正在生成回覆",
         "finalizing":"已收到文字，等待完成確認","sending":"正在回傳 HA"}
 ISSUES={"workspace":"工作區授權失敗（401）","login":"請重新確認登入","connection":"Codex 連線異常",
-        "timeout":"模型無回應（逾時）","failed":"CLI 執行失敗"}
+        "timeout":"模型無回應（逾時）","failed":"CLI 執行失敗","model":"指定模型不可用，請重新選擇",
+        "empty":"CLI 未回傳結果","format":"回覆格式錯誤或超過 5000 字",
+        "attachment":"無法讀取附件","binary":"找不到 CLI","permission":"無法存取 CLI 或設定",
+        "account":"帳號設定無法核對","network":"模型服務連線異常"}
+STOPS={"local":"本機結束待命","limit":"已達本機處理上限","auth":"登入待確認",
+       "link":"HA 通訊中斷","unexpected":"本機工作程序中斷",
+       **{k:ISSUES[k] for k in ("workspace","login","account","binary","permission")}}
 
 
 def install(db):
@@ -118,6 +124,9 @@ def report(db,room):
     progress=db.execute("SELECT phase,issue,replied FROM cli_progress WHERE room=?",(room,)).fetchone()
     phase,issue,replied=progress or (None,None,None)
     detail=PHASES.get(phase) if connected and row["event"] and work=="處理中" else ISSUES.get(issue)
+    if state=="已停止":
+        reason=STOPS.get(phase,"停止原因未記錄")
+        detail=reason+(" · 上次回覆："+detail if detail and detail!=reason else "")
     return dict(detail=detail,replied=replied,agy=True,provider=provider_for(db,room),groups=bool(row["groups_enabled"]),online=connected,
                 connection=state,work=work if connected else state,last_seen=row["seen"] or None,at=row["changed"],policy="聊天與附件閱讀")
 
@@ -159,6 +168,9 @@ def exchange(store,secret,body,member_presence=None):
             return dict(token=token,groups=bool(row["groups_enabled"]))
         if op not in ("claim","beat","reply","fail","stop","history","manage_wait"):raise ValueError()
         if op=="stop":
+            reason=body.get("reason")
+            reason=reason if isinstance(reason,str) and reason in STOPS else None
+            db.execute("UPDATE cli_progress SET phase=? WHERE room=?",(reason,key))
             db.execute("UPDATE round_reentry SET waiting=1 WHERE member=?",(key,))
             db.execute("DELETE FROM group_turns WHERE member=? AND wait_for IS NULL",(key,))
             finish(db,key,"已停止",now)
@@ -181,7 +193,7 @@ def exchange(store,secret,body,member_presence=None):
             return {"ok":value is not None,"result":value}
         if op=="history":
             mid=body.get("id")
-            return {"history":turns.history(db,key,mid) if isinstance(mid,str) else None}
+            return {"history":turns.history(db,key,mid,body) if isinstance(mid,str) else None}
         if op in ("reply","fail"):
             mid=row["event"]
             if not mid or mid!=body.get("id") or now>=row["deadline"]:return {"ok":False}
@@ -198,7 +210,9 @@ def exchange(store,secret,body,member_presence=None):
                 if group:
                     db.execute("""INSERT OR REPLACE INTO turn_results
                                   SELECT room,seq,?,?,? FROM discussions WHERE room=? AND seq=?""",
-                               (key,label,now,row["target"],row["seq"]))
+                               (key,ISSUES.get(reason,label) if isinstance(reason,str) else label,now,row["target"],row["seq"]))
+                    from . import chairs
+                    chairs.record(db,row["target"],key,ISSUES.get(reason,label) if isinstance(reason,str) else label)
                 issue=reason if isinstance(reason,str) and reason in ISSUES else "failed" if label=="CLI 執行失敗" else None
                 db.execute("UPDATE cli_progress SET phase=NULL,issue=? WHERE room=?",(issue,key))
                 finish(db,key,label,now)
@@ -269,7 +283,7 @@ def exchange(store,secret,body,member_presence=None):
             if not active or key not in turns.members(db,target):
                 db.execute("DELETE FROM group_turns WHERE event=?",(mid,))
                 return {}
-            text,attachment=media.split(turns.context(db,target,active[3],seq,card["name"],mid,member_presence))
+            text,attachment=media.split(turns.context(db,target,active[3],seq,card["name"],mid,member_presence,measure=True))
             db.execute("UPDATE group_turns SET deadline=? WHERE event=?",(now+300,mid))
         else:return {}
         long_work=target!=key and body.get("work_status") is True and turns.work_state(db,key,mid)
