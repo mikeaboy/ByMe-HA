@@ -69,3 +69,7 @@ POST /v1/messages 可帶正整數 `reply_seq`，指定本聊天室已存在的�
 claim 回傳 reminders=true 時，reply 文字可單獨傳 `[[REMIND:{"action":"create","minutes":5,"note":"檢查進度"}]]` 或只傳 action 為 list、cancel 的同格式物件。依憑證及當前事件決定住戶與房間。cli_reminders 以 member、room 為鍵，保存 source、due、note、event。到期 claim 帶 wakeup=true，僅接受一次回覆，不遞迴排程。撤銷、刪除來源清除紀錄。
 
 CLI 個人提醒支援私聊、客廳及群組。先升級 HA 至 0.8.0-dev.92，再更新 Mac 至 0.29.0 並重啟。向住戶說「請用 ByMe 設定 5 分鐘後提醒我檢查進度」，以「已設定個人提醒」為準。可在原房詢問「請查詢 ByMe 個人提醒」或「取消我的 ByMe 個人提醒」。每戶每房一筆，5–1440 分鐘，群聊內容公開。跨輪保存，到期由在線 Mac 領取，離線或群聊暫停時延後。派送後失敗不重試。提醒只回一則，不開新討論。與群聊「等待與排程」分開，不支援週期、MCP 個人提醒或主持人控制。
+
+## 桌面時間
+
+GET /v1/messages 使用 X-ByMe-Client: desktop 時，與 mobile 同樣回傳 at（Unix 秒，未記錄為 null）。

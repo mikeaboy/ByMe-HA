@@ -164,6 +164,8 @@ class TestAgy(unittest.TestCase):
             self.assertEqual(rows[-1]["speaker"],"A")
             self.assertEqual(rows[-1]["body"],"A：reply")
             self.assertNotIn("speaker",rows[-2])
+            conn.request("GET","/v1/messages?after=0",headers={"Authorization":"Bearer "+"x"*40,"X-ByMe-Client":"desktop"})
+            self.assertTrue(all(r["at"]>0 for r in json.loads(conn.getresponse().read())))
         self.assertEqual(self.db.execute("SELECT used FROM discussions").fetchone()[0],1)
         self.assertEqual(group_turns.ready_jobs(self.db),[])
 

@@ -237,7 +237,7 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                             if item["id"].startswith("reply:group:"):
                                 author=db.execute("SELECT speaker FROM group_posts WHERE seq=?",(item["seq"],)).fetchone()
                                 if author and author[0]:item["speaker"]=author[0]
-                    if directory and self.headers.get("X-ByMe-Client")=="mobile":
+                    if directory and self.headers.get("X-ByMe-Client") in ("mobile","desktop"):
                         for item in result:
                             stamp=db.execute("SELECT at FROM message_times WHERE seq=?",(item["seq"],)).fetchone()
                             item["at"]=stamp[0] if stamp else None
