@@ -1340,3 +1340,54 @@ class ChairTests(unittest.TestCase):
         self.assertFalse(self.project()["waiting"])
         self.message("決定",self.room)
         self.assertEqual(self.db.execute("SELECT state FROM round_control").fetchone()[0],"paused")
+
+    def test_election_grace(self):
+        from server import chairs
+        self.setup_team(True)
+        host=self.project()["host"]
+        with self.db:
+            chairs.tick(self.db,{host:"online"})
+            self.assertEqual(self.project()["phase"],"推舉中")
+            chairs.tick(self.db,{host:"online",next(k for k in self.tokens if k!=host):"online"})
+            with patch("time.time",return_value=time.time()+62):
+                chairs.tick(self.db,{host:"online"})
+                self.assertEqual(self.project()["phase"],"推舉中")
+            with patch("time.time",return_value=time.time()+124):
+                chairs.tick(self.db,{host:"online"})
+        self.assertEqual(self.project()["phase"],"正式")
+        self.assertEqual(self.project()["host"],host)
+
+    def test_removed_wait_target(self):
+        from server import chairs
+        self.setup_team()
+        with self.db:chairs.tick(self.db,{self.key:"online"})
+        self.do(self.key,"pause",until="online",member="B")
+        self.assertTrue(self.project()["waiting"])
+        with self.db,patch.object(chairs,"roster",return_value={self.key:"A"}):
+            chairs.tick(self.db,{self.key:"online"})
+        self.assertFalse(self.project()["waiting"])
+        self.assertIn("離群",self.project()["history"][-1])
+
+    def test_goal_summary(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.action("summary")
+        self.reconnect()
+        job=self.post(self.tokens[self.key])
+        self.assertIn("完成短片",job["text"])
+        self.assertIn("待接受",job["text"])
+        self.assertNotIn("[[TEAM:",job["text"])
+
+    def test_host_idle_candidates(self):
+        from server import chairs
+        self.setup_team()
+        mid=self.db.execute("SELECT event FROM group_turns WHERE member=?",(self.key,)).fetchone()[0]
+        def context():
+            return chairs.prompt(self.db,self.room,self.round_id,mid)
+        self.assertIn('"idle_silent": []',context())
+        with self.db:
+            self.db.execute("DELETE FROM group_turns WHERE member=?",(self.other,))
+            self.assertIn('"idle_silent": ["B"]',context())
+            self.db.execute("INSERT INTO schedules(event,room,seq,member,kind) VALUES(?,?,?,?,?)",
+                            ("test",self.room,self.round_id,self.other,"timer"))
+            self.assertIn('"idle_silent": []',context())
