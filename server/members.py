@@ -18,7 +18,7 @@ def uid():
 
 def clean(value, size=32):
     value = value.strip()
-    if not value or not value.isprintable() or len(value) > size:
+    if not value or not (value.replace("\n","") if size==1000 else value).isprintable() or len(value) > size:
         raise ValueError("請檢查字數或不可顯示的字元")
     return value
 
@@ -165,6 +165,17 @@ class Members:
                     WHERE active=1 AND verifier IS NOT NULL AND id<>? ORDER BY login""",(me,)):
                 if 'owner' in (role,kind) or role == kind == 'family':
                     choices[other] = "私訊 · "+label+"（"+ROLES[kind]+"）"
+            if action=="chats":
+                items=[]
+                for other in choices:
+                    target=lounge if other==lounge else ".".join(sorted((other,me)))
+                    posts=db.execute("""SELECT p.seq,m.login,p.author=?,p.body,p.created FROM member_posts p
+                       JOIN members m ON m.id=p.author WHERE room=? AND seq>? ORDER BY seq DESC LIMIT 80""",
+                       (me,target,joined if other==lounge else 0)).fetchall()
+                    items.extend(dict(seq=seq,room="human:"+other,speaker=sender,mine=bool(mine),body=text,at=stamp)
+                                 for seq,sender,mine,text,stamp in posts)
+                return dict(identity=me,name=name,role=ROLES[role],rooms={"human:"+k:v for k,v in choices.items()},
+                            posts=sorted(items,key=lambda p:p["seq"]))
             room = room or me
             if room not in choices:
                 raise ValueError("無權限")

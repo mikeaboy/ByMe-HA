@@ -41,8 +41,8 @@ class MemberTests(unittest.TestCase):
         self.assertTrue(self.m.login("B","b"*8,code))
         self.assertTrue(self.m.login("B","b"*8))
         self.assertTrue(self.m.login("B","b"*128,self.m.manage("reset",bid).split()[-1]))
-        page = (Path(__file__).parent/"server/web/members.html").read_text()
-        self.assertIn('minlength="8" maxlength="128"',page)
+        page = (Path(__file__).parent/"server/web/app.js").read_text()
+        self.assertIn('password.minLength=8',page)
 
     def test_bootstrap_and_device_separation(self):
         old = self.devices.redeem(self.devices.invite())["token"]
@@ -290,3 +290,60 @@ class UnifiedAccountTests(unittest.TestCase):
             self.assertFalse(device_store.valid(new))
             self.assertTrue(device_store.valid(old))
             self.assertIsNone(identity(self.m,old))
+
+    def test_signup_and_review(self):
+        self.start()
+        ticket=self.m.manage("owner","A").split()[-1]
+        def call(action,token="",**kw):
+            return self.http(data=dict(action=action,**kw),token=token)[:2]
+        owner=call("login",name="A",password=PW,ticket=ticket)[1]["token"]
+        self.assertFalse(call("policy")[1]["enabled"])
+        self.assertEqual(call("apply",name="B")[0],403)
+        self.assertEqual(call("invite",owner,role="owner")[0],400)
+        link=call("invite",owner,role="friend")[1]["code"]
+        guest=call("register",name="C",password=PW,ticket=link)[1]["token"]
+        self.assertEqual(call("register",name="D",password=PW,ticket=link)[0],401)
+        self.assertEqual(call("admin",guest)[0],403)
+        self.assertEqual(self.http("/v1/rooms",token=guest)[0],401)
+        self.assertNotIn("家庭客廳",call("chats",guest)[1]["rooms"].values())
+        self.assertEqual(call("set_policy",owner,enabled="1")[0],200)
+        self.assertEqual(call("apply",name="B")[0],200)
+        target=call("admin",owner)[1]["requests"][0]["id"]
+        activation=call("approve",owner,target=target,role="family")[1]["code"]
+        family=call("login",name="B",password=PW,ticket=activation)[1]["token"]
+        rooms=call("chats",family)[1]["rooms"]
+        self.assertIn("家庭客廳",rooms.values())
+        lounge=next(k for k,v in rooms.items() if v=="家庭客廳")
+        self.assertNotEqual(call("send",guest,room=lounge[6:],message="hi")[0],200)
+        person=call("chats",guest)[1]["identity"]
+        self.assertEqual(call("disable",owner,target=person)[0],200)
+        self.assertEqual(call("chats",guest)[0],401)
+        link=call("invite",owner)[1]["code"]
+        target=call("admin",owner)[1]["links"][0]["id"]
+        call("cancel_invite",owner,target=target)
+        self.assertEqual(call("register",name="D",password=PW,ticket=link)[0],401)
+
+    def test_browser_invitation_isolation(self):
+        self.start()
+        ticket=self.m.manage("owner","A").split()[-1]
+        def call(action,cookie="",**kw):
+            return self.http(data=dict(action=action,**kw),browser=True,cookie=cookie)
+        owner=call("login",name="A",password=PW,ticket=ticket)[2]
+        link=call("invite",owner)[1]["code"]
+        self.assertEqual(call("register",owner,name="B",password=PW,ticket=link)[0],409)
+        self.assertEqual(call("register",name="",password=PW,ticket=link)[0],401)
+        guest=call("register",name="B",password=PW,ticket=link)[2]
+        me=call("chats",guest)[1]["identity"]
+        self.assertEqual(call("send",guest,room=me,identity=me,message="私人\n筆記")[0],200)
+        self.assertEqual(call("chats",guest)[1]["posts"][0]["body"],"私人\n筆記")
+        self.assertEqual(call("chats",owner)[1]["posts"],[])
+        mixed="; ".join([x for x in owner.split("; ") if x.startswith("__Host-byme-device=")]+[guest])
+        self.assertEqual(call("chats",mixed)[0],401)
+        self.assertEqual(call("admin",mixed)[0],401)
+        new=call("reissue",owner,target=me)[1]["code"]
+        self.assertEqual(call("chats",guest)[0],401)
+        restored=call("login",name="B",password=PW,ticket=new)[2]
+        self.assertEqual(call("chats",restored)[1]["posts"][0]["body"],"私人\n筆記")
+        link=call("invite",owner)[1]["code"]
+        with patch("time.time",return_value=9999999999):
+            self.assertEqual(call("register",name="D",password=PW,ticket=link)[0],401)

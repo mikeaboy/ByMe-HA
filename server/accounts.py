@@ -8,6 +8,8 @@ from .members import ROLES,uid
 
 
 def install(db):
+    from . import registration
+    registration.install(db)
     db.executescript("""
     CREATE TABLE IF NOT EXISTS home_account(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), owner TEXT UNIQUE NOT NULL);
@@ -92,7 +94,19 @@ def serve(req,members,host):
     existing=cookie("__Host-byme-device") if browser else bearer
     if existing and not re.fullmatch(r"[A-Za-z0-9_-]{43}",existing):return req.respond(400,{})
     action=body.get("action")
-    if action in ("read","send","logout","code"):
+    from . import registration
+    if browser and existing and action not in ("policy","apply","login","register","redeem","logout"):
+        from .member_web import members_device_valid
+        if members_device_valid(members,existing) and not linked(members,existing,cookie("__Host-byme-member")):
+            return req.respond(401,{})
+    if action in ("policy","apply","admin","invite","cancel_invite","set_policy","approve","reject",
+                  "disable","enable","reissue","set_role"):
+        try:
+            value=registration.manage(members,cookie("__Host-byme-member") if browser else bearer,body)
+        except PermissionError:return req.respond(403,{})
+        except ValueError as exc:return req.respond(400,{"error":str(exc)})
+        return req.respond(200,value)
+    if action in ("read","send","logout","code","chats"):
         token=cookie("__Host-byme-member") if browser else bearer
         if not token or not token.isascii():return req.respond(401,{})
         try:
@@ -108,7 +122,7 @@ def serve(req,members,host):
         if not issued:return req.respond(401,{})
         if browser:return req.respond(200,{"home":False},member=issued)
         return req.respond(200,dict(home=False,token=issued))
-    if action!="login":return req.respond(400,{})
+    if action not in ("login","register"):return req.respond(400,{})
     ticket=body.get("ticket","").strip()
     if ticket and not re.fullmatch(r"[A-Za-z0-9_-]{43}",ticket):return req.respond(400,{})
     if existing:
@@ -116,7 +130,9 @@ def serve(req,members,host):
             prior=db.execute("SELECT readonly FROM devices WHERE fingerprint=?",(digest(existing),)).fetchone()
             if prior and (prior[0] or not db.execute("SELECT 1 FROM members WHERE role='owner' AND login=?",(body.get("name","").strip(),)).fetchone()):
                 return req.respond(409,{})
-    issued=members.login(body.get("name",""),body.get("password",""),ticket)
+    if action=="register" and existing and prior:return req.respond(409,{})
+    issued=(registration.register(members,body) if action=="register" else
+            members.login(body.get("name",""),body.get("password",""),ticket))
     if not issued:return req.respond(401,{})
     profile=bind(members,issued,existing,req,browser)
     if not profile:return req.respond(403,{})

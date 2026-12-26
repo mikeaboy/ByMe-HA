@@ -78,8 +78,17 @@ GET /v1/messages 使用 X-ByMe-Client: desktop 時，與 mobile 同樣回傳 at�
 
 目錄 projects 按群索引。屋主以 chair_config 提交 room、goal、host（空字串重選、keep 保留、住戶鍵指定）、term（初次空字串，之後使用目前值）。驗收帶 review 工作編號、原 result 與布林 accept。chairs 資料表按 room 保存 JSON。有效本輪的文字回覆最後另起一行附 [[TEAM:{"term":"當前任期","op":"vote","member":"姓名","reason":"說明"}]]。支援 vote、call、assign、pause（until 為 work、online、owner）、accept、block、submit、approve、return。工作操作另需整數 id。伺服器依實際事件身分授權，成功時聊天顯示「已執行」。
 
-## 統一登入 · dev.97
+## 統一登入 · dev.98
 
-POST /v1/account 僅用於已啟用的專用 HTTPS 入口。瀏覽器須同源；桌面使用 X-ByMe-Client: desktop 及可選既有 Bearer。login 收 name、password、ticket。首次啟用或重設才填 ticket。home 表示屋主空間授權，reused 表示沿用原裝置憑證。瀏覽器使用 HttpOnly Cookie，桌面 session 存於鑰匙圈。成員空間操作 read、send、code、redeem、logout 沿用成員身分。快速登入不核發屋主裝置權限。
+POST /v1/account 僅用於已啟用的專用 HTTPS 入口。瀏覽器須同源；桌面使用 X-ByMe-Client: desktop 及可選既有 Bearer。login 收 name、password、ticket。首次啟用或重設才填 ticket。home 表示屋主空間授權，reused 表示沿用原裝置憑證。瀏覽器使用 HttpOnly Cookie，桌面 session 存於鑰匙圈。個人聊天操作 read、send、code、redeem、logout 沿用成員身分。快速登入不核發屋主裝置權限。
 
 home_account 單列保存原資料所屬屋主。account_links 關聯裝置指紋、成員 session 雜湊及 legacy。到期或撤銷 session 時移除關聯與新式裝置，舊配對則維持有效。撤銷裝置同步撤銷關聯的 session。/v1/directory 回傳 account 或 null。舊版配對在屋主完成統一登入後停止發放及兌換。
+
+
+### 註冊與管理
+
+同一個 POST /v1/account，欄位皆為字串。policy 查詢公開申請狀態。apply 傳 name，申請保留 7 天。register 傳 name、password、ticket，成功時一次性消耗邀請。審核核准及重設則用 login 搭配 ticket。
+
+僅屋主可用 admin、set_policy（enabled 為 0 或 1）、invite、cancel_invite、approve、reject、disable、enable、reissue、set_role。target 使用 admin 回傳的對應 id，role 限 family 或 friend。邀請與啟用碼均 1 小時有效。變更身分、停用或重設會撤銷該帳號的登入。
+
+chats 回傳 identity、rooms 與 posts。send 傳 identity、去掉 human: 前綴的 room 與 message。個人聊天的 seq 獨立於 AI 訊息。

@@ -50,7 +50,8 @@ function problem(msg){
  if(sheet.open)sheet.querySelector('.error').textContent=msg;
  else toast(msg);
 }
-const showLogin=location.hash==='#login';
+let inviteKey=location.hash.match(/^#invite=([a-zA-Z0-9_-]{43})$/)?.[1]||'';
+const showLogin=!!inviteKey||location.hash==='#login';
 let pairing=showLogin?'':location.hash.slice(1);
 history.replaceState(null,'',location.pathname);
 if('scrollRestoration' in history)history.scrollRestoration='manual';
@@ -145,7 +146,7 @@ function roomSearch(){
 }
 function messageActions(m){
  const actions=[];
- if(!directory.readonly&&!blocked(room))actions.push(button('回覆',()=>{
+ if(!human(room)&&!directory.readonly&&!blocked(room))actions.push(button('回覆',()=>{
   afterMessageSheet(m.room,()=>foot.querySelector('textarea')?.startReply(m));
  },'primary'));
  actions.push(button('複製訊息',async()=>{
@@ -310,7 +311,7 @@ async function encodeFile(file){
 const replyDrafts=new Map(),drafts=new Map(),pending=new Map(),reads=new Map();
 const writingReads=new Set();
 async function saveRead(k){
- if(directory.readonly)return;
+ if(directory.readonly||human(k))return;
  const seq=reads.get(k),gen=generation;
  if(!directory.reads||!seq||seq<=(directory.reads[k]||0)||writingReads.has(k))return;
  writingReads.add(k);
@@ -320,7 +321,7 @@ async function saveRead(k){
  }catch{/* Keep the local read position and retry during the next sync. */}
  finally{if(gen===generation)writingReads.delete(k)}
 }
-const isGroup=k=>k.startsWith('group:'),names=()=>Object.keys(directory.rooms),people=()=>names().filter(k=>!isGroup(k));
+const isGroup=k=>k.startsWith('group:'),names=()=>Object.keys(directory.rooms),people=()=>names().filter(k=>!isGroup(k)&&!human(k));
 const name=k=>k==='group:room'?'客廳':directory.rooms[k]||'已解除';
 const at=t=>t?new Date(t*1000):null;
 const clock=t=>t?at(t).toLocaleTimeString('zh-TW',{hour:'2-digit',minute:'2-digit',hour12:false}):'';
@@ -340,6 +341,7 @@ function avatar(k,mini=false){
 }
 function emoji(k){return directory.cards[k]?.icon||({'direct:nakul':'🐶','direct:codex':'🤖'})[k]||'🐱'}
 function logout(message=''){
+ humanOnly=false;
  stopStream();
  generation++;connected=false;resetPages();forgetLegacy();sheet.close();room=null;
  messages=[];directory={rooms:{},cards:{},groups:{},pending:[]};reads.clear();writingReads.clear();drafts.clear();replyDrafts.clear();files.clear();pending.clear();
@@ -362,12 +364,67 @@ async function api(path,body,auth=null){
  if(!res.ok)throw Error(value.error||'要求失敗 · HTTP '+res.status);
  return {value,prior:res.headers.get('ByMe-Prior-Count')};
 }
+let humanOnly=false;
+const human=k=>k?.startsWith('human:');
+async function accountAPI(action,fields={}){
+ const r=await fetch('/v1/account',{method:'POST',redirect:'error',credentials:'same-origin',
+  headers:{'Content-Type':'application/json','X-ByMe-Session':'browser'},body:JSON.stringify({action,...fields})});
+ const data=await r.json();
+ if(!r.ok){
+  if(r.status===401&&humanOnly)logout('請重新登入');
+  throw Error(data.error||(r.status===403?'需要屋主權限或申請尚未開放':'請確認登入與輸入內容'));
+ }
+ return data;
+}
+async function adminPanel(){
+ const d=await accountAPI('admin');
+ const rows=[el('p','hint','邀請連結限用一次，1 小時有效。請私下分享。')];
+ async function act(action,fields={}){
+  const result=await accountAPI(action,fields);
+  if(!result.code)return adminPanel();
+  const url=action==='invite'?location.origin+'/mobile/#invite='+result.code:result.code;
+  const value=el('textarea');value.readOnly=true;value.value=url;
+  box(action==='invite'?'註冊邀請連結':'一次性啟用碼',el('p','hint',result.name||'1 小時內使用，請私下交給本人。'),value,
+   button('複製',async()=>{await navigator.clipboard.writeText(url);toast('已複製')},'primary'),button('返回',adminPanel,'soft'));
+ }
+ const roleName={owner:'屋主',family:'家人',friend:'朋友'};
+ const roles=(op,target='')=>div('flex',...['friend','family'].map(role=>button((op==='approve'?'核准為':'邀請')+roleName[role],()=>act(op,{role,target}),'soft')));
+ rows.push(roles('invite'),button(d.enabled?'關閉公開申請':'開放公開申請',()=>act('set_policy',{enabled:d.enabled?'0':'1'}),'soft'));
+ for(const link of d.links)rows.push(div('flex',el('small','grow',roleName[link.role]+' · '+link.id.slice(-6)+' · '+clock(link.expires)+' 到期'),button('撤銷',()=>act('cancel_invite',{target:link.id}),'soft')));
+ rows.push(el('strong','','待審核 · '+d.requests.length));
+ for(const r of d.requests)rows.push(div('flex',el('strong','grow',r.name),button('拒絕',()=>act('reject',{target:r.id}),'soft')),roles('approve',r.id));
+ rows.push(el('strong','','帳號 · '+d.users.length));
+ for(const u of d.users){
+  rows.push(el('p','',u.name+' · '+roleName[u.role]+' · '+(!u.active?'停用':u.ready?'已啟用':'待啟用')));
+  if(u.role==='owner')continue;
+  const control=(label,op,extra={})=>button(label,()=>confirmAction(label+' '+u.name+'？',op==='reissue'?'原密碼及登入將失效。':'變更權限會結束該帳號的登入。',()=>act(op,{target:u.id,...extra})),'soft');
+  const next=u.role==='family'?'friend':'family';
+  rows.push(div('flex',u.active?control('停用','disable'):control('恢復','enable'),u.active?control('重發啟用碼','reissue'):'',u.ready&&u.active?control('改為'+roleName[next],'set_role',{role:next}):''));
+ }
+ box('帳號管理',...rows);
+}
+function registrationForm(){
+ const form=el('form',''),username=field('希望使用的登入名稱',32),status=el('p','hint');
+ username.required=true;
+ const submit=el('button','soft','送出申請');
+ form.append(username,submit,status);
+ form.onsubmit=async e=>{
+  e.preventDefault();submit.disabled=true;
+  try{await accountAPI('apply',{name:username.value.trim()});status.textContent='請聯絡屋主確認申請。核准後由屋主私下提供啟用碼。'}
+  catch(e){submit.disabled=false;status.textContent=e.message}
+ };
+ return el('details','',el('summary','','申請帳號'),form);
+}
 function accountForm(){
  const account=field('ByMe 登入名稱',32),password=field('密碼（8 至 128 字）',128),ticket=field('首次啟用或重設用的啟用碼',80);
  account.autocomplete='username';account.required=true;
  password.type='password';password.autocomplete='current-password';password.minLength=8;password.required=true;
  ticket.autocomplete='off';ticket.type='password';
  const error=div('error'),submit=el('button','primary','登入');
+ if(inviteKey&&!connected){
+  ticket.value=inviteKey;ticket.hidden=true;password.autocomplete='new-password';
+  submit.textContent='接受邀請並建立帳號';account.placeholder='自訂登入名稱';
+ }
  const form=el('form','',account,password,ticket,submit,error,
   el('small','','首次啟用請填 HA「裝置 → 成員帳號與邀請」的名稱、啟用碼並自訂密碼。一般登入請留空啟用碼。忘記密碼請洽屋主。'));
  form.onsubmit=async e=>{
@@ -376,13 +433,13 @@ function accountForm(){
   try{
    const r=await fetch('/v1/account',{method:'POST',credentials:'same-origin',redirect:'error',
     headers:{'Content-Type':'application/json','X-ByMe-Session':'browser'},
-    body:JSON.stringify({action:'login',name:account.value.trim(),password:password.value,ticket:ticket.value.trim()})});
+    body:JSON.stringify({action:inviteKey&&!connected?'register':'login',name:account.value.trim(),password:password.value,ticket:ticket.value.trim()})});
    if(!r.ok){
     error.textContent=r.status===409?'已配對的裝置只可連結屋主，其他人請使用獨立瀏覽器。':r.status===404?'請先在 HA 啟用帳號服務。':'請確認登入名稱、密碼和啟用碼。已啟用請留空啟用碼。';
     return;
    }
-   const data=await r.json();form.reset();
-   if(!data.home){location.replace('/mobile/members');return}
+   const data=await r.json();form.reset();inviteKey="";
+   if(!data.home){humanOnly=true;start();return}
    if(connected){closeSheet();await sync(true);toast('已連結屋主帳號');return}
    if(!(await api('session',{})).value.ok){error.textContent='已登入但瀏覽器未保存 Cookie，請允許後使用密碼登入。';return}
    start();
@@ -411,8 +468,15 @@ function pairPage(message=''){
  };
  const legacy=el('details','',el('summary','','舊版裝置配對'),form);
  legacy.open=Boolean(pairing||message);
- main.replaceChildren(div('hero',img(),el('h1','','登入 ByMe'),accountForm(),
-  button('使用成員空間登入碼',()=>location.assign('/mobile/members#code'),'soft'),legacy));
+ main.replaceChildren(div('hero',img(),el('h1','',inviteKey?'受邀加入 ByMe':'登入 ByMe'),accountForm(),
+  button('使用其他裝置登入碼',async()=>{
+   const code=prompt('輸入 3 分鐘內有效的登入碼（僅限個人聊天）');
+   if(code){await accountAPI('redeem',{code:code.trim()});inviteKey='';humanOnly=true;start()}
+  },'soft'),legacy));
+ if(!inviteKey)accountAPI('policy').then(d=>{
+  if(d.accounts)legacy.remove();
+  if(d.enabled&&!connected)main.querySelector('.hero')?.append(registrationForm());
+ }).catch(()=>{});
  if(pairing&&!message&&!generation){code.value=pairing;pairing='';form.requestSubmit()}
 }
 function activityLine(k,short=false){
@@ -463,9 +527,9 @@ function signal(){
 }
 async function pull(){
  const gen=generation;
- const d=(await api('directory')).value;
+ const d=humanOnly?{rooms:{},cards:{},groups:{},pending:[],presence:{},live:{}}:(await api('directory')).value;
  if(!d.rooms||!d.groups||!d.cards)throw Error('請檢查 ByMe Server 版本');
- let rows=messages.slice(),more=true;
+ let rows=messages.filter(m=>!human(m.room)),more=!humanOnly;
  while(more){
   let cursor=rows.at(-1)?.seq||0;
   const {value,prior}=await api('messages?after='+cursor);
@@ -474,6 +538,17 @@ async function pull(){
   rows.push(...value);more=value.length===100;
  }
  if(gen!==generation)return;
+ if(humanOnly||d.account){
+  const h=await accountAPI('chats').catch(e=>{if(humanOnly)throw e;return null});
+  if(h){
+  if(gen!==generation)return;
+  if(directory.identity&&directory.identity!==h.identity){location.reload();return}
+  d.identity=h.identity;
+  if(humanOnly)d.account={name:h.name,role:h.role};
+  Object.assign(d.rooms,h.rooms);
+  for(const m of h.posts)rows.push({...m,id:(m.mine?'':'reply:group:')+'human:'+m.seq});
+  }
+ }
  const view=room?chatView():null;
  const changed=(!healthy&&room&&!!d.cards[room])||!!directory.readonly!==!!d.readonly||(room&&!isGroup(room)&&(
   !!directory.chat_only?.includes(room)!==!!d.chat_only?.includes(room)||
@@ -518,7 +593,7 @@ function go(next,remember=false,restoring=false){
  sheet.close();room=null;tab=next;signature='';document.body.className='';
  if(!remember){query='';filter='全部'}
  const brand=div('flex brand',img(),'ByMe',div('grow'),el('small','signal'));
- const add=button('新增',newMenu,'circle new','add');add.hidden=!!directory.readonly;
+ const add=button('新增',newMenu,'circle new','add');add.hidden=humanOnly||!!directory.readonly;
  head.replaceChildren(brand,div('flex heading',el('h1','grow',tab),add));signal();
  if(tab!=='我的'){
   const search=field('搜尋名稱或訊息',100);search.type='search';search.value=query;
@@ -535,11 +610,13 @@ function go(next,remember=false,restoring=false){
  }
  const nav=el('nav');
  for(const [t,s,id] of [['聊天','chat','list'],['住戶','people','home'],['群組','group','groups'],['我的','device','me']]){
+  if(humanOnly&&t==='住戶')continue;
   const b=button(t,()=>go(t),t===tab?'active':'',s);b.id=id;nav.append(b);
  }
  foot.replaceChildren(nav);main.replaceChildren(el('section'));main.scrollTop=0;renderList();
 }
 function residentState(k){
+ if(human(k))return "文字聊天";
  if(isGroup(k))return '群組';
  if(!directory.cards[k])return '測試私聊';
  if(!healthy)return '重連中';
@@ -594,15 +671,25 @@ function item(k,last){
 function empty(text,desc){return div('empty',icon('chat'),el('strong','',text),el('p','',desc))}
 function renderList(){
  const section=$('main section');if(!section||room)return;
- const tag=JSON.stringify([tab,filter,query,directory,messages.length,messages.at(-1)?.seq,[...reads]]);
+ const tag=JSON.stringify([tab,filter,query,directory,messages.length,messages.at(-1)?.seq,messages.filter(m=>!human(m.room)).at(-1)?.seq,[...reads]]);
  if(signature===tag)return;signature=tag;section.replaceChildren();
  const total=names().reduce((n,k)=>n+unread(k),0);
  $('#list .badge')?.remove();if(total)$('#list').append(el('span','badge',String(total)));
  if(tab==='我的'){
   const account=directory.account;
+  if(account)section.append(button('產生其他裝置登入碼',async()=>{
+   const {code}=await accountAPI('code');
+   const field=el('textarea');field.readOnly=true;field.value=code;
+   box('僅限個人聊天',el('p','','限本人使用，3 分鐘內有效。'),field);
+  },'soft'));
+  if(humanOnly){
+   section.append(el('strong','',account?.name||'', ' · ',account?.role||''),
+    button('登出',async()=>{await accountAPI('logout');location.replace('/mobile/')},'soft'));
+   return;
+  }
   if(account){
    section.append(el('strong','',account.name+' · '+account.role),
-    button('家庭客廳與成員私訊',()=>location.assign('/mobile/members'),'soft'));
+    button('帳號管理',adminPanel,'primary'));
   }else if(!directory.readonly){
    section.append(button('連結屋主帳號',()=>box('連結屋主帳號',accountForm()),'primary'),
     el('small','','原配對會保留。尚無帳號請先到 HA「裝置 → 成員帳號與邀請」建立屋主。'));
@@ -627,13 +714,14 @@ function renderList(){
   }
   section.append(el('p','caption','我的住戶'));
  }
- if(tab==='群組'&&!directory.readonly)section.append(button('選擇住戶建立群組',groupForm,'soft','group'));
+ if(tab==='群組'&&!humanOnly&&!directory.readonly)section.append(button('選擇住戶建立群組',groupForm,'soft','group'));
  const last=new Map(messages.map(m=>[m.room,m]));
  const q=query.toLowerCase().trim();
- let ids=names().filter(k=>(tab!=='群組'||isGroup(k))&&(tab!=='住戶'||!isGroup(k))&&
-  (filter!=='群組'||isGroup(k))&&(filter!=='私聊'||!isGroup(k))&&(filter!=='未讀'||unread(k))&&
+ const groupView=k=>isGroup(k)||(human(k)&&name(k)==='家庭客廳');
+ let ids=names().filter(k=>(tab!=='住戶'||!human(k))&&(tab!=='群組'||groupView(k))&&(tab!=='住戶'||!isGroup(k))&&
+  (filter!=='群組'||groupView(k))&&(filter!=='私聊'||!groupView(k))&&(filter!=='未讀'||unread(k))&&
   (!q||name(k).toLowerCase().includes(q)||messages.some(m=>m.room===k&&caption(m.body).toLowerCase().includes(q))));
- if(tab==='聊天')ids.sort((a,b)=>(last.get(b)?.seq||0)-(last.get(a)?.seq||0));
+ if(tab==='聊天')ids.sort((a,b)=>(last.get(b)?.at||0)-(last.get(a)?.at||0)||(last.get(b)?.seq||0)-(last.get(a)?.seq||0));
  if(!ids.length)section.append(empty(filter==='未讀'?'都讀完了':'沒有符合的聊天',q?'換個關鍵字試試':'按右上角 ＋ 開始聊天'));
  ids.forEach(k=>section.append(item(k,tab==='住戶'?null:last.get(k))));
 }
@@ -958,6 +1046,7 @@ function chairPanel(k){
  box('目標與主持人',...rows);
 }
 function details(){
+ if(human(room))return roomSearch();
  const k=room,card=directory.cards[k],group=isGroup(k);
  const searchButton=button('搜尋此聊天室',roomSearch,'soft');
  const stats=group?[el('p','round-counts',roundStats(k).slice(3)||'尚未開始')]:[];
@@ -1149,7 +1238,7 @@ function openRoom(k,restoring=false){
  if(directory.readonly){
   if(!isGroup(k))head.append(button('活動紀錄',journal,'subscription-help'));
   foot.replaceChildren(el('p','hint','此裝置僅供閱覽'));renderChat();return}
- if(!isGroup(k)){
+ if(!isGroup(k)&&!human(k)){
   const controls=div('flex');
   if(directory.cards[k]&&directory.resident_center)controls.append(button('住戶管理',()=>center(),'subscription-help'));
   if(directory.cards[k]&&directory.presence[k]!=='online'&&!directory.resident_center)controls.append(button('設定訂閱',subscriptionHelp,'subscription-help'));
@@ -1173,7 +1262,7 @@ function openRoom(k,restoring=false){
   },'reply-cancel'));
  }
  input.startReply=m=>{
-  if(room!==k||m.room!==k||directory.readonly)return;
+  if(human(k)||room!==k||m.room!==k||directory.readonly)return;
   replyDrafts.set(k,m.seq);refreshReply();input.focus({preventScroll:true});
  };
  refreshReply();
@@ -1214,7 +1303,9 @@ function openRoom(k,restoring=false){
   const message=last?.body===body&&last.reply_seq===parent?last:{id:crypto.randomUUID(),room:k,body,reply_seq:parent};
   pending.set(k,message);sending=true;
   try{
-   await api('messages',message);pending.delete(k);
+   if(human(k))await accountAPI('send',{room:k.slice(6),identity:directory.identity,message:body});
+   else await api('messages',message);
+   pending.delete(k);
    if(drafts.get(k)===text&&files.get(k)===file&&replyDrafts.get(k)===parent){
     replyDrafts.delete(k);refreshReply();
     drafts.delete(k);files.delete(k);
@@ -1228,6 +1319,7 @@ function openRoom(k,restoring=false){
  input.oninput=()=>{drafts.set(k,input.value);send.disabled=!input.value.trim()&&!files.has(k);input.rows=Math.min(5,input.value.split('\n').length)};
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&(e.ctrlKey||e.metaKey)){e.preventDefault();send.click()}};
  foot.replaceChildren(replyBar,preview,div('composer',picker,attach,input,send));
+ if(human(k)){attach.hidden=true;input.maxLength=1000;input.onpaste=null;input.ondrop=e=>e.preventDefault()}
  if(isGroup(k))installMentions(k,input);
  refreshFile();renderChat();
 }
@@ -1335,7 +1427,7 @@ function stopStream(){
  const old=stream;stream=null;old?.close();
 }
 function startStream(){
- if(!connected||document.hidden||stream||!window.WebSocket||location.protocol!=='https:')return;
+ if(humanOnly||!connected||document.hidden||stream||!window.WebSocket||location.protocol!=='https:')return;
  const ws=stream=new WebSocket('wss://'+location.host+'/v1/events');
  ws.onmessage=e=>{
   if(stream!==ws||e.data!=='change')return;
@@ -1370,7 +1462,7 @@ async function pushToggle(){
 function start(){resetPages();connected=true;startStream();pairing='';go('聊天');sync(true)}
 async function restore(){
  try{
-  if((await api('session',{})).value.ok){forgetLegacy();start();return}
+  if((await api('session',{})).value.ok){forgetLegacy();start();if(inviteKey)toast('此處已登入，請用獨立瀏覽器開啟邀請');return}
   let old;
   try{old=sessionStorage.getItem('byme-device')}catch{}
   if(old&&/^[\w-]{43}$/.test(old)){
@@ -1382,7 +1474,7 @@ async function restore(){
   }
   if(showLogin){pairPage();return}
   const member=await fetch('/v1/account',{method:'POST',headers:{'Content-Type':'application/json','X-ByMe-Session':'browser'},body:'{"action":"read"}'});
-  if(member.ok){location.replace('/mobile/members');return}
+  if(member.ok){humanOnly=true;start();return}
   pairPage();
  }catch(e){
   main.replaceChildren(div('hero',img(),el('p','',e.message),button('重試連線',restore,'primary')));
