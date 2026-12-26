@@ -907,6 +907,68 @@ function groupNote(k){
  if(state.limit===0)return '已暫停 AI 回覆 · 點群名設定'+roundStats(k,true);
  return (state.discussion_status?state.discussion_status+' · ':'')+(modes[directory.modes?.[k]?.mode]||'群聊')+' · '+n+' 位線上 · '+(state.limit==null?'自動':'固定')+'上限 · 已回覆 '+(state.used??0)+' / '+(state.cap??state.limit??n*5)+roundStats(k,true);
 }
+function mentionToken(input){
+ const end=input.selectionStart;
+ if(end!==input.selectionEnd)return null;
+ const prefix=input.value.slice(0,end);
+ const start=Math.max(prefix.lastIndexOf('@'),prefix.lastIndexOf('＠'));
+ if(start<0||(start&&/[a-z0-9_./+@-]/i.test(prefix[start-1])))return null;
+ const query=prefix.slice(start+1);
+ if([...query].length>16||/[\s，。！？、]/.test(query))return null;
+ return {start,end,query:query.toLowerCase()};
+}
+function installMentions(k,input){
+ const list=div('mention-list');
+ list.hidden=true;list.setAttribute('role','listbox');list.setAttribute('aria-label','希望誰回應？');
+ let selected=0,composing=false;
+ const allowed=id=>directory.groups?.[k]?.includes(id)&&directory.rooms[id]&&!directory.agy_private?.includes(id);
+ function close(){list.hidden=true;input.setAttribute('aria-expanded','false')}
+ function choose(id){
+  const token=mentionToken(input);
+  close();
+  if(!token||!allowed(id)||directory.readonly||k!==room)return;
+  const value='@'+name(id)+' ';
+  if(input.value.length+value.length-(token.end-token.start)>input.maxLength)return toast('訊息長度已達上限');
+  input.setRangeText(value,token.start,token.end,'end');
+  input.focus({preventScroll:true});input.oninput();
+ }
+ function highlight(i){
+  selected=(i+list.children.length)%list.children.length;
+  Array.from(list.children).forEach((b,j)=>b.setAttribute('aria-selected',String(j===selected)));
+  const b=list.children[selected];
+  if(b.offsetTop<list.scrollTop)list.scrollTop=b.offsetTop;
+  if(b.offsetTop+b.offsetHeight>list.scrollTop+list.clientHeight)list.scrollTop=b.offsetTop+b.offsetHeight-list.clientHeight;
+ }
+ function refresh(){
+  const token=mentionToken(input);
+  if(!token||composing||document.activeElement!==input)return close();
+  const ids=(directory.groups[k]||[]).filter(id=>allowed(id)&&name(id).toLowerCase().includes(token.query));
+  if(!ids.length)return close();
+  list.replaceChildren();
+  for(const id of ids){
+   const b=button('@'+name(id),()=>choose(id),'mention-option');
+   b.setAttribute('role','option');b.tabIndex=-1;
+   b.replaceChildren(el('span','grow truncate','@'+name(id)),el('small','',residentState(id)));
+   b.onmousedown=e=>e.preventDefault();
+   list.append(b);
+  }
+  list.hidden=false;input.setAttribute('aria-expanded','true');highlight(0);
+ }
+ input.addEventListener('input',refresh);
+ input.addEventListener('click',refresh);
+ input.addEventListener('compositionstart',()=>{composing=true;close()});
+ input.addEventListener('compositionend',()=>{composing=false;refresh()});
+ input.addEventListener('blur',()=>setTimeout(()=>{if(document.activeElement!==input)close()},200));
+ input.addEventListener('keydown',e=>{
+  if(list.hidden||composing||e.isComposing||e.ctrlKey||e.metaKey||e.shiftKey)return;
+  if(!['ArrowUp','ArrowDown','Enter','Tab','Escape'].includes(e.key))return;
+  e.preventDefault();
+  if(e.key==='Escape')close();
+  else if(e.key==='ArrowUp'||e.key==='ArrowDown')highlight(selected+(e.key==='ArrowUp'?-1:1));
+  else list.children[selected].click();
+ });
+ foot.append(list);
+}
 function openRoom(k,restoring=false){
  if(!restoring&&directory.rooms[k]&&k!==room)visit(tab,k,false,!!pages[position]?.modal);
  sheet.close();if(!directory.rooms[k]){go('聊天');return}
@@ -985,7 +1047,9 @@ function openRoom(k,restoring=false){
  },'send','send');
  input.oninput=()=>{drafts.set(k,input.value);send.disabled=!input.value.trim()&&!files.has(k);input.rows=Math.min(5,input.value.split('\n').length)};
  input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&(e.ctrlKey||e.metaKey)){e.preventDefault();send.click()}};
- foot.replaceChildren(preview,div('composer',picker,attach,input,send));refreshFile();renderChat();
+ foot.replaceChildren(preview,div('composer',picker,attach,input,send));
+ if(isGroup(k))installMentions(k,input);
+ refreshFile();renderChat();
 }
 function chatMessage(m){
  const speaker=m.id.startsWith('reply:group:')&&m.speaker;

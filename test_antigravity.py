@@ -666,6 +666,18 @@ class TestAgy(unittest.TestCase):
         self.assertFalse(self.post(a,"reply",id=job["id"],text="[[PASS]]")["ok"])
         self.assertEqual(self.d.snapshot()["live"][self.room]["used"],0)
 
+    def test_mention_is_not_exclusive(self):
+        self.start_round(6,False)
+        with self.db:
+            self.db.execute("UPDATE messages SET body=? WHERE seq=?",("@A 請評估",self.round_id))
+        a=self.answer(self.key)
+        b=self.answer(self.other)
+        self.assertIn('"mentioned": true',a["text"])
+        self.assertIn('"mentioned": false',b["text"])
+        self.assertIn('"mentions": ["A"]',b["text"])
+        self.assertEqual(self.d.snapshot()["live"][self.room]["used"],2)
+        self.assertEqual(group_turns.mentioned_names("＠小米 你好 @A、@A test@B.com",["小","小米","A","B"]),["小米","A"])
+
     def test_group_followup_limit(self):
         a=self.pair(groups=True)
         b=self.pair(self.other,groups=True)

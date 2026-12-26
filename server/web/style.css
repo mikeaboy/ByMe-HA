@@ -155,3 +155,7 @@ dialog .member .danger{width:auto;flex:none;padding:0 15px;margin:0}dialog .memb
 .chat footer{position:relative}
 .chat .to-bottom{position:absolute;right:14px;bottom:calc(100% + 10px);z-index:1;padding:6px 14px;border-radius:24px;background:var(--teal);color:white;font-size:14px;box-shadow:0 2px 8px #16333328}
 .chat .to-bottom[hidden]{display:none}
+
+.mention-list{position:absolute;bottom:calc(100% + 4px);left:12px;right:12px;z-index:3;background:white;max-height:min(230px,35dvh);overflow-y:auto;overscroll-behavior:contain;border:1px solid var(--border);border-radius:16px;box-shadow:0 4px 18px #15363224}
+.mention-option{width:100%;display:flex;align-items:center;gap:12px;text-align:left;padding:8px 14px;border-radius:0}
+.mention-option[aria-selected=true]{background:var(--mint);color:var(--teal)}
