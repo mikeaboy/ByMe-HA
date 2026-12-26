@@ -84,9 +84,16 @@ class Devices:
         finally:
             db.close()
 
+    @staticmethod
+    def uses_accounts(db):
+        return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='home_account'").fetchone()
+                    and db.execute("SELECT 1 FROM home_account").fetchone())
+
     def invite(self,name="",place="",readonly=False):
         code = secrets.token_urlsafe(32)
         with self.transaction() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if self.uses_accounts(db):raise ValueError("請改用 ByMe 帳號登入")
             db.execute("DELETE FROM invitations")
             db.execute("INSERT INTO invitations(code,expires,name,place,readonly) VALUES (?,?,?,?,?)", (digest(code), time.time()+180,label(name),label(place),int(readonly)))
         return code
@@ -94,6 +101,7 @@ class Devices:
     def redeem(self, code, kind="", pair_ip=None, pair_location=None):
         with self.transaction() as db:
             db.execute("BEGIN IMMEDIATE")
+            if self.uses_accounts(db):return None
             record=db.execute("SELECT name,place,readonly FROM invitations WHERE code=? AND expires>?",
                               (digest(code), time.time())).fetchone()
             if not record:return None
@@ -105,6 +113,10 @@ class Devices:
 
     def valid(self, token, kind=""):
         with self.transaction() as db:
+            if self.uses_accounts(db):
+                expired=db.execute("""SELECT session FROM account_links JOIN member_sessions ON key=session
+                                      WHERE fingerprint=? AND expires<=?""",(digest(token),time.time())).fetchone()
+                if expired:db.execute("DELETE FROM member_sessions WHERE key=?",(expired[0],))
             row=db.execute("SELECT kind FROM devices WHERE fingerprint=?",(digest(token),)).fetchone()
             if row and not row[0] and kind:
                 db.execute("UPDATE devices SET kind=? WHERE fingerprint=? AND coalesce(kind,'')=''",(kind,digest(token)))

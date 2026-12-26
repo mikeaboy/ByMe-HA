@@ -120,8 +120,8 @@ class MemberTests(unittest.TestCase):
                 return res.status,res.getheader("Set-Cookie"),res.read()
         self.assertIn(b"ByMe",request()[2])
         script=request(route="/mobile/app.js")[2].decode()
-        self.assertIn("memberLink.href='/mobile/members'",script)
-        self.assertIn("啟用成員帳號",script)
+        self.assertIn("fetch('/v1/account'",script)
+        self.assertIn("登入 ByMe",script)
         code=self.m.manage("owner","A").split()[-1]
         self.assertIsNone(self.devices.redeem(code))
         payload=dict(action="login",name="A",password=PW,ticket=code)
@@ -179,3 +179,114 @@ class MemberTests(unittest.TestCase):
         self.m.visit(owner,action='logoutAll')
         self.assertIsNone(self.m.redeem(pending))
         self.assertIsNone(self.m.visit(session))
+
+
+class UnifiedAccountTests(unittest.TestCase):
+    setUp=MemberTests.setUp
+    add=MemberTests.add
+
+    def start(self):
+        self.server=make_server(self.root/"home",self.devices,{"group:room":"客廳"},tunnel_host="test.invalid",tunnel_port=0)
+        self.server.directory.home=object()
+        self.addCleanup(self.server.server_close)
+        Thread(target=self.server.serve_forever,daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+
+    def http(self,route="/v1/account",data=None,token="",browser=False,cookie=""):
+        headers={"Host":"test.invalid","X-Forwarded-Proto":"https","Content-Type":"application/json",
+                 "X-ByMe-Client":"mobile" if browser else "desktop"}
+        if browser:headers.update({"Origin":"https://test.invalid","X-ByMe-Session":"browser","Cookie":cookie})
+        if token:headers["Authorization"]="Bearer "+token
+        with closing(HTTPConnection(*self.server.server_address,timeout=6)) as c:
+            c.request("POST" if data is not None else "GET",route,json.dumps(data) if data is not None else None,headers)
+            response=c.getresponse()
+            cookies="; ".join(x.split(";")[0] for x in response.headers.get_all("Set-Cookie",[]))
+            return response.status,json.loads(response.read()),cookies
+
+    def test_upgrade_and_cross_device(self):
+        import sqlite3
+        original=self.devices.redeem(self.devices.invite())["token"]
+        sibling=self.devices.redeem(self.devices.invite())["token"]
+        readonly=self.devices.redeem(self.devices.invite(readonly=True))["token"]
+        self.start()
+        with closing(sqlite3.connect(self.root/"home")) as db,db:
+            db.execute("INSERT INTO messages(id,room,body) VALUES('old','group:room','old history')")
+        code=self.m.manage("owner","Kai").split()[-1]
+        login=dict(action="login",name="Kai",password=PW,ticket=code)
+        self.assertEqual(self.http(data=login,token=readonly)[0],409)
+        response=self.http(data=login,token=original)
+        self.assertEqual(response[0],200)
+        self.assertTrue(response[1]["reused"])
+        self.assertTrue(self.devices.valid(original))
+        self.assertTrue(self.devices.valid(sibling))
+        self.assertTrue(self.devices.access(readonly)[0])
+        self.assertEqual(self.http("/v1/directory",token=original)[1]["account"]["name"],"Kai")
+        self.assertIsNone(self.http("/v1/directory",token=sibling)[1]["account"])
+        with self.assertRaises(ValueError):self.devices.invite()
+        with self.assertRaises(ValueError):self.m.manage("owner","NotKai")
+        status,info,cookies=self.http(data=dict(login,ticket=""),browser=True)
+        self.assertEqual(status,200)
+        self.assertNotIn("token",info)
+        self.assertIn("__Host-byme-device=",cookies)
+        self.assertEqual(self.http("/v1/messages?after=0",browser=True,cookie=cookies)[1][0]["body"],"old history")
+        self.assertEqual(self.http("/mobile/members",dict(action="read"),browser=True,cookie=cookies)[0],200)
+        self.assertEqual(self.http(data=dict(login,ticket="",password="wrong-key"),token=original)[0],401)
+        self.assertTrue(self.devices.valid(original))
+        self.assertEqual(self.http("/v1/messages?after=0",token=original)[1][0]["body"],"old history")
+        self.assertEqual(self.http("/v1/logout",{},browser=True,cookie=cookies)[0],200)
+        self.assertEqual(self.http("/v1/rooms",browser=True,cookie=cookies)[0],401)
+        self.assertTrue(self.devices.valid(original))
+
+    def test_separation_and_reset(self):
+        old=self.devices.redeem(self.devices.invite())["token"]
+        self.start()
+        old_member=self.add("owner","A")
+        self.assertEqual(self.http("/v1/rooms",token=old_member)[0],401)
+        for role in ("family","friend"):
+            ticket=self.m.manage(role,role).split()[-1]
+            auth=dict(action="login",name=role,password=PW,ticket=ticket)
+            self.assertEqual(self.http(data=auth,token=old)[0],409)
+            status,info,_=self.http(data=auth)
+            self.assertEqual(status,200)
+            self.assertFalse(info["home"])
+            token=info["token"]
+            self.assertEqual(self.http("/v1/directory",token=token)[0],401)
+            self.assertEqual(self.http("/v1/messages?after=0",token=token)[0],401)
+            self.assertEqual(self.http(data=dict(action="read"),token=token)[1]["name"],role)
+            self.assertEqual(self.http(data=dict(action="send",message="test"),token=token)[0],200)
+            status,_,cookies=self.http(data=dict(auth,ticket=""),browser=True)
+            self.assertEqual(status,200)
+            self.assertNotIn("__Host-byme-device",cookies)
+            self.assertEqual(self.http("/mobile/members",dict(action="read"),browser=True,cookie=cookies)[0],200)
+        owner=dict(action="login",name="A",password=PW)
+        fresh=self.http(data=owner)[1]["token"]
+        self.assertTrue(self.devices.valid(fresh))
+        self.http(data=owner,token=old)
+        self.m.manage("reset",self.m.roster()[0][0])
+        self.assertFalse(self.devices.valid(fresh))
+        self.assertTrue(self.devices.valid(old))
+        self.assertIsNone(self.http("/v1/directory",token=old)[1]["account"])
+
+    def test_restart_and_expiry(self):
+        from server.accounts import identity
+        old=self.devices.redeem(self.devices.invite())["token"]
+        self.start()
+        ticket=self.m.manage("owner","A").split()[-1]
+        login=dict(action="login",name="A",password=PW,ticket=ticket)
+        status,data,cookies=self.http(data=login,browser=True,cookie="__Host-byme-device="+old)
+        self.assertEqual(status,200)
+        self.assertTrue(data["reused"])
+        self.assertNotIn("__Host-byme-device=",cookies)
+        self.assertTrue(identity(Members(self.devices),old)["legacy"])
+        login["ticket"]=""
+        new=self.http(data=login)[1]["token"]
+        device_store=Devices(self.root/"devices")
+        self.assertEqual(identity(Members(device_store),new)["name"],"A")
+        temporary=self.m.visit(self.m.login("A",PW),action="code")["code"]
+        code_session=self.http(data=dict(action="redeem",code=temporary))[1]["token"]
+        self.assertFalse(device_store.valid(code_session))
+        self.assertEqual(self.http(data=dict(action="redeem",code=temporary))[0],401)
+        with patch("time.time",return_value=9999999999):
+            self.assertFalse(device_store.valid(new))
+            self.assertTrue(device_store.valid(old))
+            self.assertIsNone(identity(self.m,old))

@@ -41,7 +41,7 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
     slots=threading.BoundedSemaphore(24)
 
     from .members import Members
-    from . import member_web
+    from . import member_web,accounts
     members = Members(devices) if tunnel_host else None
 
     class Handler(mcp.Handler):
@@ -82,6 +82,9 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                 return directory.links.dispatch(self)
             if tunnel_host and not allowed(self, tunnel_host):
                 return self.respond(404, {})
+            if members and self.path == "/v1/account":
+                if not getattr(directory,"home",None):return self.respond(404,{})
+                return accounts.serve(self,members,tunnel_host)
             if members and self.path == "/mobile/members":
                 if not getattr(directory, "home", None):
                     return self.respond(404,{})
@@ -195,6 +198,7 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                     owner=agy.digest("byme-desktop:"+token)
                 if self.command == "GET":
                     snapshot=directory.snapshot()
+                    if members:snapshot["account"]=accounts.identity(members,token)
                     if desktop:snapshot["agy_startup"]=agy.startup(path,owner)
                     snapshot.update(readonly=readonly,push_enabled=pushed)
                     if readonly:snapshot["pending"]=[]

@@ -19,7 +19,7 @@ small,summary{color:var(--muted)}small{display:block;margin-bottom:4px}
 details{padding:var(--m) 0}details button{margin-top:var(--s)}
 </style>
 <main>
-<h1>ByMe · 成員空間</h1>
+<h1>ByMe · 成員空間</h1><a href="/mobile/#login">回 ByMe 主頁／屋主登入</a>
 <p id="notice" role="status"></p>
 <div id="entry" hidden>
 <form id="login">
@@ -29,14 +29,14 @@ details{padding:var(--m) 0}details button{margin-top:var(--s)}
 <label>首次啟用或重設時填入啟用碼<input type="password" name="ticket" autocomplete="off"></label>
 <button type="submit">登入或啟用</button>
 </form>
-<details><summary>使用另一台裝置的登入碼</summary>
+<details><summary>使用另一台裝置的登入碼（僅成員空間）</summary>
 <form id="redeem"><label>一次性登入碼<input type="password" name="code" required autocomplete="off"></label>
 <button type="submit">使用登入碼</button></form></details></div>
 <section hidden>
 <select aria-label="切換聊天室"></select>
 <div id="log" aria-label="最近 80 則訊息"></div>
 <form id="compose"><input name="message" placeholder="輸入文字" aria-label="訊息" maxlength="1000" required autocomplete="off"><button type="submit">送出</button></form>
-<details><summary></summary><button id="code">產生其他裝置登入碼</button><p id="ticket" ></p><button id="logout">登出</button><button id="logoutAll">登出所有裝置</button></details>
+<details><summary></summary><button id="code">產生其他裝置登入碼</button><p id="ticket" ></p><button id="logout">登出</button><button id="logoutAll">登出所有帳號工作階段</button></details>
 </section>
 </main>
 <script nonce="NONCE">
@@ -94,12 +94,21 @@ login.onsubmit=e=>{
     note.textContent='請只貼上完整的 43 字成員啟用碼，不含說明文字。'
     return
   }
-  call('login',fields)
+  fetch('/v1/account',{method:'POST',headers:{'Content-Type':'application/json','X-ByMe-Session':'browser'},
+    body:JSON.stringify({action:'login',...fields})}).then(async r=>{
+      if(!r.ok){note.textContent='登入失敗，請檢查帳號與啟用碼。';return}
+      login.reset()
+      if((await r.json()).home)location.replace('/mobile/')
+      else call('read')
+    }).catch(()=>{note.textContent='連線中斷，請重新整理。'})
 }
 compose.onsubmit=e=>{e.preventDefault();call('send',{message:compose.elements.message.value})}
 rooms.onchange=()=>{compose.reset();log.replaceChildren();last='';call('read')}
 for(const id of ['logout','logoutAll'])q('#'+id).onclick=()=>call(id)
-window.onpageshow=()=>call('read')
+window.onpageshow=()=>{
+ if(location.hash==='#code')q('#entry details').open=true
+ call('read')
+}
 window.onpagehide=reset
 setInterval(()=>{if(!document.hidden&&!view.hidden)call('read')},6000)
 </script>

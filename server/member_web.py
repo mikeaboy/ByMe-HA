@@ -9,8 +9,8 @@ from .members import ROLES
 
 
 def controls(members,host,csrf,button,fold):
-    lines = [f'<p>成員網址 https://{escape(host)}/mobile/members</p>',
-             '<p>只分享成員網址和個人啟用碼。下方舊裝置配對碼可讀取全部舊聊天室，請勿交給成員。</p>']
+    lines = [f'<p>成員網址 https://{escape(host)}/mobile/</p>',
+             '<p>新裝置請使用 ByMe 帳號登入。首次以屋主帳號登入後停用新配對，原裝置配對仍有效。請勿分享舊裝置配對碼。</p>']
     rows = members.roster()
     roles = ('family','friend') if rows else ('owner',)
     if not rows or any(role=='owner' and ready for _,_,role,_,ready in rows):
@@ -32,6 +32,13 @@ def controls(members,host,csrf,button,fold):
             options = button("member-resume-"+person,"恢復帳號")
         lines.append(fold(escape(name)+" · "+ROLES[role]+" · "+state,options))
     return fold("成員帳號與邀請","".join(lines))
+
+
+def members_device_valid(members,value):
+    from .devices import digest
+    if not value.isascii() or len(value)!=43:return True
+    with members.transaction() as db:
+        return bool(db.execute("SELECT 1 FROM devices WHERE fingerprint=?",(digest(value),)).fetchone())
 
 
 def serve(req,members,host):
@@ -59,8 +66,10 @@ def serve(req,members,host):
         return req.respond(400,{})
     key = '__Host-byme-member'
     token = cookie[key].value if key in cookie else ''
-    if '__Host-byme-device' in cookie:
-        return req.respond(409,{})
+    if '__Host-byme-device' in cookie and members_device_valid(members,cookie['__Host-byme-device'].value):
+        from .accounts import linked
+        if not linked(members,cookie['__Host-byme-device'].value,token):
+            return req.respond(409,{})
     if action in ('login','redeem'):
         if action == 'redeem':
             issued = members.redeem(body.get('code',''))

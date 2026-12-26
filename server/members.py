@@ -41,6 +41,8 @@ class Members:
                 author TEXT, body TEXT, created INTEGER);
             CREATE INDEX IF NOT EXISTS member_history ON member_posts(room,seq);
             """)
+            from .accounts import install
+            install(db)
             db.execute("INSERT OR IGNORE INTO member_site VALUES(1,?,?)", (uid(),uid()))
 
     def roster(self):

@@ -97,6 +97,9 @@ def panel(rpc, sync, address=None, *, vault=None, imported=False, devices=None, 
                  "<p>Mac v0.8.0 以上已配對時會自動重連，無需重發配對碼。僅限合成資料，配對後可查看全部測試房間，僅屋主可管理。</p></details>",
                  fold("配對新裝置",naming("invite")),"<h3>已配對裝置</h3>"]
         if members:
+            with devices.transaction() as db:
+                if devices.uses_accounts(db):
+                    lines[-2]="<p>已啟用帳號登入。新裝置請使用 ByMe 帳號，原有裝置仍保持配對。</p>"
             lines.insert(0,member_web.controls(members,host,csrf,button,fold))
         paired=devices.paired()
         for device,name,place,stamp,kind,ip,location in paired:

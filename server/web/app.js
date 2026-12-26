@@ -50,7 +50,8 @@ function problem(msg){
  if(sheet.open)sheet.querySelector('.error').textContent=msg;
  else toast(msg);
 }
-let pairing=location.hash.slice(1);
+const showLogin=location.hash==='#login';
+let pairing=showLogin?'':location.hash.slice(1);
 history.replaceState(null,'',location.pathname);
 if('scrollRestoration' in history)history.scrollRestoration='manual';
 try{localStorage.removeItem('byme-test-cache')}catch{}
@@ -353,13 +354,42 @@ async function api(path,body,auth=null){
  if(gen!==generation)throw Error('連線已變更');
  if(res.status===401){
   if(path==='session')return {value:{ok:false}};
-  if(path!=='pair')logout('裝置授權已失效，請重新配對。');
-  throw Error(path==='pair'?'手機配對碼無效或已過期。若拿到的是成員啟用碼，請點「啟用成員帳號」。':'裝置授權已失效，請重新配對。');
+  if(path!=='pair')logout('裝置授權已失效，請重新登入。');
+  throw Error(path==='pair'?'配對碼無效或已改用帳號。請使用上方帳號登入，首次啟用請填入啟用碼。':'裝置授權已失效，請重新登入。');
  }
  const value=await res.json().catch(()=>({}));
  if(gen!==generation)throw Error('連線已變更');
  if(!res.ok)throw Error(value.error||'要求失敗 · HTTP '+res.status);
  return {value,prior:res.headers.get('ByMe-Prior-Count')};
+}
+function accountForm(){
+ const account=field('ByMe 登入名稱',32),password=field('密碼（8 至 128 字）',128),ticket=field('首次啟用或重設用的啟用碼',80);
+ account.autocomplete='username';account.required=true;
+ password.type='password';password.autocomplete='current-password';password.minLength=8;password.required=true;
+ ticket.autocomplete='off';ticket.type='password';
+ const error=div('error'),submit=el('button','primary','登入');
+ const form=el('form','',account,password,ticket,submit,error,
+  el('small','','首次啟用請填 HA「裝置 → 成員帳號與邀請」的名稱、啟用碼並自訂密碼。一般登入請留空啟用碼。忘記密碼請洽屋主。'));
+ form.onsubmit=async e=>{
+  e.preventDefault();if(submit.disabled)return;
+  submit.disabled=true;error.textContent='';
+  try{
+   const r=await fetch('/v1/account',{method:'POST',credentials:'same-origin',redirect:'error',
+    headers:{'Content-Type':'application/json','X-ByMe-Session':'browser'},
+    body:JSON.stringify({action:'login',name:account.value.trim(),password:password.value,ticket:ticket.value.trim()})});
+   if(!r.ok){
+    error.textContent=r.status===409?'已配對的裝置只可連結屋主，其他人請使用獨立瀏覽器。':r.status===404?'請先在 HA 啟用帳號服務。':'請確認登入名稱、密碼和啟用碼。已啟用請留空啟用碼。';
+    return;
+   }
+   const data=await r.json();form.reset();
+   if(!data.home){location.replace('/mobile/members');return}
+   if(connected){closeSheet();await sync(true);toast('已連結屋主帳號');return}
+   if(!(await api('session',{})).value.ok){error.textContent='已登入但瀏覽器未保存 Cookie，請允許後使用密碼登入。';return}
+   start();
+  }catch{error.textContent='連線中斷。若已啟用，請留空啟用碼再登入。'}
+  finally{submit.disabled=false}
+ };
+ return form;
 }
 function pairPage(message=''){
  document.body.className='';head.replaceChildren();foot.replaceChildren();
@@ -367,8 +397,6 @@ function pairPage(message=''){
  const error=div('error',message),submit=el('button','primary','配對並開啟聊天',icon('next'));
  const label=el('label','','手機配對碼');label.htmlFor='code';
  const form=el('form','',label,code,submit,error);
- const memberLink=el('a','', '啟用成員帳號／登入成員空間');
- memberLink.href='/mobile/members';memberLink.referrerPolicy='no-referrer';
  form.onsubmit=async e=>{
   e.preventDefault();if(submit.disabled)return;
   const key=code.value.trim();if(!/^[\w-]{43}$/.test(key)){error.textContent='請貼上完整配對碼。';return}
@@ -381,7 +409,10 @@ function pairPage(message=''){
    forgetLegacy();start();
   }catch(e){error.textContent=e.message;submit.disabled=false}
  };
- main.replaceChildren(div('hero',img(),el('h1','','歡迎回到 ByMe'),el('small','','Made by me, to stand by me.'),memberLink,el('p','','有 1 小時啟用碼請點上方連結。下方只接受 HA 產生的 3 分鐘裝置配對碼，用來開啟原本的聊天室。'),form,el('small','','此瀏覽器會保留登入，請只在私人裝置配對。請勿輸入 HA 密碼或 Tunnel Token。')));
+ const legacy=el('details','',el('summary','','舊版裝置配對'),form);
+ legacy.open=Boolean(pairing||message);
+ main.replaceChildren(div('hero',img(),el('h1','','登入 ByMe'),accountForm(),
+  button('使用成員空間登入碼',()=>location.assign('/mobile/members#code'),'soft'),legacy));
  if(pairing&&!message&&!generation){code.value=pairing;pairing='';form.requestSubmit()}
 }
 function activityLine(k,short=false){
@@ -568,6 +599,14 @@ function renderList(){
  const total=names().reduce((n,k)=>n+unread(k),0);
  $('#list .badge')?.remove();if(total)$('#list').append(el('span','badge',String(total)));
  if(tab==='我的'){
+  const account=directory.account;
+  if(account){
+   section.append(el('strong','',account.name+' · '+account.role),
+    button('家庭客廳與成員私訊',()=>location.assign('/mobile/members'),'soft'));
+  }else if(!directory.readonly){
+   section.append(button('連結屋主帳號',()=>box('連結屋主帳號',accountForm()),'primary'),
+    el('small','','原配對會保留。尚無帳號請先到 HA「裝置 → 成員帳號與邀請」建立屋主。'));
+  }
   const device=directory.this_device;
   const stamp=device?.at?at(device.at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false})+'（台灣時間）':'未記錄';
   section.append(div('note',directory.readonly?'此裝置僅供閱覽':'屋主裝置 · 已配對'),
@@ -577,7 +616,7 @@ function renderList(){
    ...(device?[el('strong','',device.name),el('p','hint','配對時間　'+stamp),
      el('p','hint','配對 IP　'+(device.ip||'未記錄')),el('p','hint','配對地點（IP 推估）　'+(device.location||'無法判定'))]:[]),
    el('p','hint','本瀏覽器已記住配對。登出會撤銷此瀏覽器的授權，不影響其他裝置。'),
-   button('登出此手機',()=>confirmAction('登出此手機？','下次使用需要新配對碼。',async()=>{await api('logout',{});logout()}),'danger'));return;
+   button('登出此手機',()=>confirmAction('登出此手機？','下次可使用屋主帳號登入。',async()=>{await api('logout',{});logout()}),'danger'));return;
  }
  if(tab==='住戶'&&!directory.readonly){
   section.append(button('邀請新住戶',invite,'soft','invite'));
@@ -1341,6 +1380,9 @@ async function restore(){
    }
    forgetLegacy();
   }
+  if(showLogin){pairPage();return}
+  const member=await fetch('/v1/account',{method:'POST',headers:{'Content-Type':'application/json','X-ByMe-Session':'browser'},body:'{"action":"read"}'});
+  if(member.ok){location.replace('/mobile/members');return}
   pairPage();
  }catch(e){
   main.replaceChildren(div('hero',img(),el('p','',e.message),button('重試連線',restore,'primary')));
