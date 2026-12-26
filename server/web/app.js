@@ -354,7 +354,7 @@ async function api(path,body,auth=null){
  if(res.status===401){
   if(path==='session')return {value:{ok:false}};
   if(path!=='pair')logout('裝置授權已失效，請重新配對。');
-  throw Error('請使用 HA 新產生的一次性配對碼。');
+  throw Error(path==='pair'?'手機配對碼無效或已過期。若拿到的是成員啟用碼，請點「啟用成員帳號」。':'裝置授權已失效，請重新配對。');
  }
  const value=await res.json().catch(()=>({}));
  if(gen!==generation)throw Error('連線已變更');
@@ -367,6 +367,8 @@ function pairPage(message=''){
  const error=div('error',message),submit=el('button','primary','配對並開啟聊天',icon('next'));
  const label=el('label','','手機配對碼');label.htmlFor='code';
  const form=el('form','',label,code,submit,error);
+ const memberLink=el('a','', '啟用成員帳號／登入成員空間');
+ memberLink.href='/mobile/members';memberLink.referrerPolicy='no-referrer';
  form.onsubmit=async e=>{
   e.preventDefault();if(submit.disabled)return;
   const key=code.value.trim();if(!/^[\w-]{43}$/.test(key)){error.textContent='請貼上完整配對碼。';return}
@@ -379,7 +381,7 @@ function pairPage(message=''){
    forgetLegacy();start();
   }catch(e){error.textContent=e.message;submit.disabled=false}
  };
- main.replaceChildren(div('hero',img(),el('h1','','歡迎回到 ByMe'),el('small','','Made by me, to stand by me.'),el('p','','在 HA 開啟 ByMe Server，按「產生一次性配對碼」，讓手機和電腦共用聊天室。'),form,el('small','','此瀏覽器會保留登入，請只在私人裝置配對。請勿輸入 HA 密碼或 Tunnel Token。')));
+ main.replaceChildren(div('hero',img(),el('h1','','歡迎回到 ByMe'),el('small','','Made by me, to stand by me.'),memberLink,el('p','','有 1 小時啟用碼請點上方連結。下方只接受 HA 產生的 3 分鐘裝置配對碼，用來開啟原本的聊天室。'),form,el('small','','此瀏覽器會保留登入，請只在私人裝置配對。請勿輸入 HA 密碼或 Tunnel Token。')));
  if(pairing&&!message&&!generation){code.value=pairing;pairing='';form.requestSubmit()}
 }
 function activityLine(k,short=false){

@@ -23,6 +23,7 @@ details{padding:var(--m) 0}details button{margin-top:var(--s)}
 <p id="notice" role="status"></p>
 <div id="entry" hidden>
 <form id="login">
+<p>首次啟用請填 HA 建立的登入名稱、自訂密碼及 1 小時內有效的成員啟用碼。已啟用請留空啟用碼。</p>
 <label>登入名稱<input name="name" autocomplete="username" required maxlength="32"></label>
 <label>密碼（8 至 128 字）<input type="password" name="password" autocomplete="current-password" required minlength="8" maxlength="128"></label>
 <label>首次啟用或重設時填入啟用碼<input type="password" name="ticket" autocomplete="off"></label>
@@ -85,7 +86,16 @@ async function call(action,fields={}){
 }
 q('#redeem').onsubmit=e=>{e.preventDefault();call('redeem',Object.fromEntries(new FormData(e.target)))}
 q('#code').onclick=()=>call('code')
-login.onsubmit=e=>{e.preventDefault();call('login',Object.fromEntries(new FormData(login)))}
+login.onsubmit=e=>{
+  e.preventDefault()
+  const fields=Object.fromEntries(new FormData(login))
+  fields.ticket=fields.ticket.trim()
+  if(fields.ticket&&!/^[A-Za-z0-9_-]{43}$/.test(fields.ticket)){
+    note.textContent='請只貼上完整的 43 字成員啟用碼，不含說明文字。'
+    return
+  }
+  call('login',fields)
+}
 compose.onsubmit=e=>{e.preventDefault();call('send',{message:compose.elements.message.value})}
 rooms.onchange=()=>{compose.reset();log.replaceChildren();last='';call('read')}
 for(const id of ['logout','logoutAll'])q('#'+id).onclick=()=>call(id)

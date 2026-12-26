@@ -119,7 +119,11 @@ class MemberTests(unittest.TestCase):
                 res=conn.getresponse()
                 return res.status,res.getheader("Set-Cookie"),res.read()
         self.assertIn(b"ByMe",request()[2])
+        script=request(route="/mobile/app.js")[2].decode()
+        self.assertIn("memberLink.href='/mobile/members'",script)
+        self.assertIn("啟用成員帳號",script)
         code=self.m.manage("owner","A").split()[-1]
+        self.assertIsNone(self.devices.redeem(code))
         payload=dict(action="login",name="A",password=PW,ticket=code)
         self.assertNotEqual(request(payload,origin="https://else.invalid")[0],200)
         self.assertEqual(request(payload,"__Host-byme-device=abc")[0],409)
