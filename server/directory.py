@@ -10,14 +10,14 @@ from . import activity, tasks, agy, onboarding
 
 
 MODES={"free":"自由聊天","discussion":"共同討論","individual":"各自回答"}
-DEFAULT=dict(mode="free",parallel=True,reset=True,skip=False,late=True)
-OPTIONS={"parallel":"同時回覆","reset":"屋主發言重算","skip":"自然略過","late":"逾時補回"}
+DEFAULT=dict(mode="free",parallel=True,reset=True,skip=False,late=True,summary=False)
+OPTIONS={"parallel":"同時回覆","reset":"屋主發言重算","summary":"自動整理結論","late":"逾時補回"}
 SCHEMA="CREATE TABLE IF NOT EXISTS chat_modes(room TEXT PRIMARY KEY, data TEXT NOT NULL);"
 
 
 def settings(db,room):
     row=db.execute("SELECT data FROM chat_modes WHERE room=?",(room,)).fetchone()
-    return json.loads(row[0]) if row else DEFAULT.copy()
+    return dict(DEFAULT,**json.loads(row[0])) | {"skip":False} if row else DEFAULT.copy()
 
 
 class Directory:
@@ -94,6 +94,9 @@ class Directory:
             providers={k:agy.provider_for(db,k) for k in cli}
             sources={k:(agy.PROVIDERS[providers[k]] if k in cli else "MCP" if k in linked else "未連結") for k in cards}
             notes={k:v for k,v in db.execute("SELECT room,note FROM source_notes") if k in cards}
+            if self.links:
+                from .group_turns import describe
+                describe(db,live,groups)
             return dict(codex_supported=bool(self.links),identity_invites=bool(self.links),cli_providers=providers,sources=sources,source_notes=notes,agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def restrict(self,room,enabled):
@@ -114,15 +117,22 @@ class Directory:
         if "mode_settings" not in body:return
         data=body["mode_settings"]
         old=settings(db,room)
-        if not creating and old!=body.get("previous_settings"):
+        previous=body.get("previous_settings")
+        if isinstance(previous,dict) and "summary" not in previous:
+            previous=dict(previous,summary=False,skip=False)
+        if not creating and old!=previous:
             raise ValueError("其他裝置已修改模式，請重新開啟群規。")
+        if isinstance(data,dict):
+            data={"summary":False,**data}
         if (not isinstance(data,dict) or data.keys()!=DEFAULT.keys() or
             not isinstance(data["mode"],str) or data["mode"] not in MODES or
-            any(type(data[k]) is not bool for k in OPTIONS)):
+            any(type(data[k]) is not bool for k in (*OPTIONS,"skip"))):
             raise ValueError("群聊設定格式錯誤。")
+        data["skip"]=False
         if old==data:return
         db.execute("INSERT OR REPLACE INTO chat_modes VALUES(?,?)",(room,json.dumps(data)))
         if self.links:
+            db.execute("UPDATE round_control SET auto=? WHERE room=? AND state='open'",(data["summary"],room))
             if data["mode"]!=old["mode"]:
                 db.execute("DELETE FROM group_turns WHERE room=? AND followup=1",(room,))
             if not data["late"]:
@@ -177,6 +187,16 @@ class Directory:
                 self.links.disconnect(body["room"])
             if op in ("task_create","task_approve") and (not self.links or self.links.presence().get(body.get("room") if isinstance(body.get("room"),str) else "")!="online"):
                 raise ValueError("住戶尚未待命，請先確認訂閱。")
+            if op in ("discussion_continue","discussion_summary","discussion_end"):
+                from .group_turns import control
+                room,seq=body.get("room"),body.get("seq")
+                if not self.links or not isinstance(room,str) or room not in self.rooms or not room.startswith("group:") or type(seq) is not int or not 0<seq<2**63:
+                    raise ValueError("找不到本輪討論。")
+                states={} if op=="discussion_end" else self.links.presence()
+                with db:
+                    db.execute("BEGIN IMMEDIATE")
+                    control(db,room,seq,op[11:],states)
+                return {"ok":True}
             db.execute("BEGIN IMMEDIATE")
             now=int(time.time())
             db.execute("DELETE FROM invitations_mobile WHERE expires<=?",(now,))

@@ -26,3 +26,16 @@
 ```
 
 僅接受上列三個字串欄位。空白內容、無效 UUID 或未知房間回 400。相同 ID 與內容重試回 200，改寫同一 ID 回 409。請求長度須為 1 至 640000 bytes，超出回 413。附件仍受內容驗證。群聊使用 `X-ByMe-Group: turns`，首次插入才排入群聊工作。200 僅表示伺服器已保存。
+
+
+## 群聊控制 · dev.82
+
+屋主透過 `POST /v1/directory` 傳入 `op`、群組 `room` 和整數 `seq`（取自 `live[room].round_seq`）。過期輪次拒絕操作。成功回傳 `{"ok":true}`，重新讀取目錄以取得 `discussion_state` 和 `discussion_status`。
+
+| op | 效果 |
+| --- | --- |
+| discussion_continue | 目前無待回覆事件時，依剩餘額度繼續 |
+| discussion_summary | 已有回覆且仍有額度時，取消其他事件，指定一位住戶整理 |
+| discussion_end | 關閉本輪並取消補回與重入 |
+
+群規設定 `mode_settings.summary` 預設 false，`skip` 僅供舊版相容，固定 false。更新時傳回原始 `previous_settings`。

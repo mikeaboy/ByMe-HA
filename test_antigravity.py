@@ -399,6 +399,123 @@ class TestAgy(unittest.TestCase):
             self.links.stop.set()
             thread.join(3)
 
+    def start_round(self,cap=3,auto=True):
+        self.tokens={self.key:self.pair(groups=True),self.other:self.pair(self.other,groups=True)}
+        self.room="group:room"
+        previous=self.d.snapshot()["modes"][self.room]
+        self.d.change(dict(op="group_rules",room=self.room,previous="",rules="聚焦",previous_settings=previous,
+                           mode_settings=dict(previous,summary=auto)))
+        self.db.execute("INSERT INTO group_limits VALUES(?,?)",(self.room,cap))
+        self.round_id=self.message("hi",self.room)
+        self.reconnect()
+
+    def answer(self,key,text="ok"):
+        token=self.tokens[key]
+        job=self.post(token)
+        self.assertTrue(self.post(token,"reply",id=job["id"],text=text)["ok"])
+        return job
+
+    def tick(self):
+        with self.db:group_turns.settle(self.db,self.links.presence())
+        self.reconnect()
+
+    def action(self,op):
+        self.d.change(dict(op="discussion_"+op,room=self.room,seq=self.round_id))
+
+    def test_summary_within_cap(self):
+        self.start_round()
+        self.answer(self.key)
+        self.tick()
+        self.assertFalse(self.post(self.tokens[self.key]))
+        self.answer(self.other)
+        self.tick()
+        self.assertIn("只整理本輪",self.answer(min(self.tokens))["text"])
+        self.tick()
+        state=self.d.snapshot()["live"][self.room]
+        self.assertEqual((state["used"],state["discussion_state"]),(3,"done"))
+        self.assertRaises(ValueError,self.action,"continue")
+
+    def test_manual_stop_rejects_late(self):
+        self.start_round(auto=False)
+        a=self.tokens[self.key]
+        job=self.post(a)
+        self.action("end")
+        self.assertFalse(self.post(a,"reply",id=job["id"],text="late")["ok"])
+        self.tick()
+        self.assertFalse(group_turns.ready_jobs(self.db))
+        self.assertFalse(self.db.execute("SELECT * FROM round_reentry").fetchall())
+        self.message("new",self.room)
+        self.assertRaises(ValueError,self.action,"end")
+
+    def test_manual_summary_no_retry(self):
+        self.start_round(auto=False)
+        self.answer(self.key)
+        self.action("summary")
+        self.tick()
+        a=self.tokens[min(self.tokens)]
+        job=self.post(a)
+        self.post(a,"fail",id=job["id"],reason="quota")
+        self.tick()
+        self.tick()
+        self.assertIn("額度不足",self.d.snapshot()["live"][self.room]["discussion_status"])
+        self.assertFalse(self.post(a))
+        self.action("continue")
+        self.tick()
+        self.assertTrue(self.post(a))
+        self.assertEqual(self.d.snapshot()["live"][self.room]["used"],1)
+
+    def test_full_fifteen(self):
+        self.start_round(15)
+        self.action("end")
+        c=self.card("C")
+        self.tokens[c]=self.pair(c,groups=True)
+        with self.db:
+            seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES('next',?,'next')",(self.room,)).lastrowid
+            group_turns.enqueue(self.db,self.room,seq,set(self.tokens))
+        for index in range(14):
+            self.tick()
+            job=self.answer(list(self.tokens)[index%3])
+            self.assertNotIn("只整理本輪",job["text"])
+        self.tick()
+        final=self.answer(min(self.tokens))
+        self.assertIn("只整理本輪",final["text"])
+        self.assertNotIn('"hi"',final["text"])
+        self.assertEqual(self.d.snapshot()["live"][self.room]["used"],15)
+        self.assertFalse(self.db.execute("SELECT 1 FROM group_turns").fetchone())
+
+    def test_tiny_limit(self):
+        self.start_round(2)
+        self.answer(self.key)
+        self.tick()
+        self.answer(self.other)
+        self.tick()
+        self.assertEqual(self.d.snapshot()["live"][self.room]["discussion_status"],"達上限，未整理")
+
+    def test_first_before_followup(self):
+        self.start_round(4)
+        self.action("end")
+        c=self.card("C")
+        self.tokens[c]=self.pair(c,groups=True)
+        with self.db:
+            seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES('next',?,'next')",(self.room,)).lastrowid
+            group_turns.enqueue(self.db,self.room,seq,set(self.tokens))
+        self.reconnect()
+        self.answer(self.key)
+        self.answer(self.other)
+        self.tick()
+        self.assertFalse(self.post(self.tokens[self.key]))
+        self.answer(c)
+        self.tick()
+        self.assertIn("只整理本輪",self.answer(min(self.tokens))["text"])
+
+    def test_pass_not_allowed_even_with_rules(self):
+        self.start_round(2)
+        a=self.tokens[self.key]
+        job=self.post(a)
+        self.assertNotIn("[[PASS]]",job["text"])
+        self.assertFalse(self.post(a,"reply",id=job["id"],text="[[PASS]]")["ok"])
+        self.assertEqual(self.d.snapshot()["live"][self.room]["used"],0)
+
     def test_group_followup_limit(self):
         a=self.pair(groups=True)
         b=self.pair(self.other,groups=True)

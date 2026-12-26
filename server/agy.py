@@ -186,6 +186,8 @@ def exchange(store,secret,body,member_presence=None):
                 try:
                     ok=bool(row["groups_enabled"] and turns.publish(db,key,mid,text))
                 except turns.ReplyRequired:
+                    db.execute("DELETE FROM group_turns WHERE event=?",(mid,))
+                    db.execute("INSERT OR REPLACE INTO turn_results VALUES(?,?,?,?,?)",(row["target"],row["seq"],key,"未提供有效回覆",now))
                     ok=False
             else:
                 ok=bool(db.execute("SELECT 1 FROM messages WHERE room=? AND seq=?",(key,row["seq"])).fetchone())
