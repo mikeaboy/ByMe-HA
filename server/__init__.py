@@ -197,7 +197,7 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                     from . import agy
                     owner=agy.digest("byme-desktop:"+token)
                 if self.command == "GET":
-                    snapshot=directory.snapshot()
+                    snapshot=directory.snapshot(with_reviews=True) if not readonly else directory.snapshot()
                     if members:snapshot["account"]=accounts.identity(members,token)
                     if desktop:snapshot["agy_startup"]=agy.startup(path,owner)
                     snapshot.update(readonly=readonly,push_enabled=pushed)
@@ -215,7 +215,9 @@ def make_server(path, devices, rooms, *, tunnel_host="", tunnel_port=8100, direc
                         if not desktop:return self.respond(403,{})
                         with directory.lock, closing(sqlite3.connect(path)) as db,db:
                             result=agy.manage(db,body.get("room"),body["op"],owner=owner,provider=body.get("provider","agy"))
-                    else:result=directory.change(body,owner=owner if desktop else None)
+                    else:
+                        actor=accounts.identity(members,token) if members and isinstance(body,dict) and body.get("op") in ("chair_config","task_approve","task_cancel") else None
+                        result=directory.change(body,owner=owner if desktop else None,reviewer=(actor or {}).get("name") or "屋主")
                 except ValueError as exc:
                     return self.respond(400,{"error":str(exc) or "請檢查輸入內容。"})
                 return self.respond(200,result)

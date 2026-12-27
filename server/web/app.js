@@ -672,6 +672,8 @@ async function subscriptionHelp(){
 }
 function pendingAction(k){
  if(humanOnly||directory.readonly)return '';
+ const card=directory.review_cards?.find(c=>c.room===k);
+ if(card)return card.kind==='決策'?'待你決定':card.kind;
  const p=directory.projects?.[k];
  if(p?.request)return '待你決定';
  if(p?.tasks?.some(t=>t.state==='待驗收'))return '待你驗收';
@@ -976,12 +978,82 @@ function groupForm(){
  title.oninput=count;count();
  box('發起群聊',title,config.panel,limit,el('p','caption','群規 · 選填，之後可修改'),area,el('p','hint','至少選一位住戶。其他住戶不會加入，已配對的個人裝置會同步此群組。'),list,submit);
 }
-async function myReviews(focus=null){
+function impactText(c){
+ return c.blocked<0?'等待專案決定':c.blocked?'影響 '+c.blocked+' 項工作':'';
+}
+function cardDecision(c,index){
+ const [label,data]=c.actions[index];
+ if(!['task_cancel','task_approve','chair_config'].includes(data.op)||data.room!==c.room||humanOnly||directory.readonly)return;
+ const feedback=field('修改要求或取消原因（選填）',240);
+ const negative=/^(退回|取消整項)/.test(label);
+ const submit=button('確認'+label,async()=>{
+  if(humanOnly||directory.readonly||!directory.rooms[c.room])return;
+  try{await change({...data,feedback:negative?feedback.value.trim():''})}
+  catch(e){box('請重新核對狀態',el('p','hint',e.message),button('重新整理',myReviews,'soft'));return}
+  if(sheet.open)await myReviews();
+ },data.op==='task_cancel'?'danger':'primary');
+ box('確認審核',el('strong','',name(c.room)+' · '+c.who),el('p','',c.title),el('p','hint',c.detail),
+  ...(negative?[feedback]:[]),...(data.op==='task_cancel'?[el('p','hint','已開始的外部操作可能仍會執行。')]:[]),
+  submit,button('返回審核單',()=>myReviews(c.room,c.uid),'soft'));
+}
+function reviewCenter(value,focus,uid,audit){
+ const show=c=>{
+  const k=c.room;
+  const back=()=>myReviews(k,c.uid,c.audit);
+  async function locate(source,near){
+   const {value:context}=await api('directory',{op:'review_context',room:k,source});
+   if(!sheet.open||!directory.rooms[k]||humanOnly||directory.readonly)return;
+   if(near){
+    box('相關討論',...context.rows.map(m=>el('p',m.seq===source?'':'hint',(m.seq===source?'▶ ':'')+m.who+' '+m.text)),button('返回審核單',back,'soft'));return
+   }
+   function jump(){
+    if(room!==k)return;
+    jumpToMessage(source,'');
+    head.querySelector('.return-review')?.remove();
+    head.append(button('返回審核單',async()=>{if(main.querySelector('section')?.backStack?.length)main.scrollTop=main.querySelector('section').backStack.pop();updateBottomButton();head.querySelector('.return-review')?.remove();await back()},'return-review soft'));
+   }
+   if(room===k)afterMessageSheet(k,jump);
+   else{openRoom(k);jump()}
+  }
+  const rows=[el('strong','',name(k)+' · '+c.who),el('p','',c.title),el('p','hint',impactText(c))];
+  for(const part of c.detail.split('\n'))rows.push(el('p','hint',part));
+  if(c.audit)rows.push(el('p','',at(c.at).toLocaleString('zh-TW')+' · '+c.actor+' · '+c.action),el('p','hint',c.feedback),el('strong','',c.status));
+  if(c.source)rows.push(button('原始對話',()=>locate(c.source,false),'soft'),button('相關討論',()=>locate(c.source,true),'soft'));
+  if(c.proof)rows.push(button('查看交付成果',()=>locate(c.proof,false),'soft'));
+  c.actions.forEach(([label],i)=>rows.push(button(label,()=>cardDecision(c,i),'soft')));
+  rows.push(button(c.kind==='待回覆'?'回聊天室補充資料':'前往聊天室',()=>room===k?closeSheet():openRoom(k),'soft'),button('返回我的審核',()=>list(!!c.audit),'soft'));
+  box(c.kind,...rows);
+ };
+ function list(history){
+  const cards=history?value.history:value.cards;
+  const rows=cards.map(c=>button([c.action||c.kind,name(c.room),c.title.slice(0,58),impactText(c)].filter(Boolean).join(' · '),()=>show(c),'soft'));
+  box('我的審核',div('flex',button('待處理 '+value.cards.length,()=>list(false),history?'soft':'primary'),button('已處理',()=>list(true),history?'primary':'soft')),
+      ...(rows.length?rows:[el('p','hint','目前沒有項目')]),button('重新整理',myReviews,'soft'));
+ }
+ const selected=(audit?value.history:value.cards).find(c=>c.room===focus&&(!uid||c.uid===uid)&&(!audit||c.audit===audit));
+ if(selected)show(selected);else list(!!audit);
+}
+function inlineReviews(section){
+ const cards=humanOnly||directory.readonly?[]:(directory.review_cards||[]).filter(c=>c.room===room);
+ const stamp=JSON.stringify(cards);
+ if(section.reviewStamp===stamp&&(!cards.length||section.reviewBox===section.lastElementChild))return;
+ section.reviewBox?.remove();section.reviewStamp=stamp;
+ if(!cards.length)return;
+ const c=cards[0],rows=[el('strong','',c.kind+' · '+c.who),el('p','',c.title),
+  button('查看依據與選項'+(cards.length>1?' · 另有 '+(cards.length-1)+' 項':''),()=>myReviews(c.room,c.uid),'soft')];
+ if(c.recommend)rows.push(button('採用建議 · '+c.actions[c.recommend-1][0],()=>cardDecision(c,c.recommend-1),'soft'));
+ if(c.actions.length<=2)for(const [i,[label]] of c.actions.entries())rows.push(button(label,()=>cardDecision(c,i),'soft'));
+ section.reviewBox=div('review-card',...rows);
+ Object.assign(section.reviewBox.style,{marginBlock:'12px',padding:'12px',background:'white',borderRadius:'12px',display:'grid',gap:'8px',minWidth:'0',overflowWrap:'anywhere'});
+ section.append(section.reviewBox);
+}
+async function myReviews(focus=null,uid=null,audit=null){
  if(humanOnly||directory.readonly)return;
  const loading=el('p','hint','正在讀取待辦…');
  box('我的審核',loading);
  const {value}=await api('directory',{op:'reviews'});
  if(!sheet.open||!loading.isConnected)return;
+ if(value.cards&&value.history)return reviewCenter(value,focus,uid,audit);
  const rows=[];let first=null,priority=Infinity;
  function item(k,kind,who,title,body,actions=[]){
   const label=value.rooms[k]===who?who:value.rooms[k]+' · '+who;
@@ -1388,6 +1460,13 @@ function pauseControl(k){
  }
  toggle.disabled=!!reason;toggle.title=reason;
  const note=head.querySelector('.group-note');
+ if(note){
+  const canContinue=current?.can_continue&&!directory.readonly;
+  note.style.cursor=canContinue?'pointer':'';
+  note.onclick=canContinue?()=>confirmAction('繼續討論？','沿用剩餘回覆額度。',async()=>{
+    await change({op:'discussion_continue',room:k,seq:current.round_seq});closeSheet();
+  }):null;
+ }
  if(note&&reason&&!note.textContent.includes(reason))note.textContent=reason+' · '+note.textContent;
  toggle.textContent=paused?'繼續':'暫停';toggle.setAttribute('aria-label',toggle.textContent+'討論');
 }
@@ -1396,7 +1475,7 @@ function groupNote(k){
  const state=directory.live?.[k]||{};
  if(state.limit===0)return '已暫停 AI 回覆 · 點群名設定';
  const project=directory.projects?.[k];
- return (project?'主持 '+project.chair+' · ':'')+(state.discussion_status?state.discussion_status+' · ':'')+n+' 位線上 · 回覆 '+(state.used??0)+' / '+(state.cap??state.limit??n*5);
+ return (project?'主持 '+project.chair+' · ':'')+((state.next_step||state.discussion_status)?(state.next_step||state.discussion_status)+' · ':'')+n+' 位線上 · 回覆 '+(state.used??0)+' / '+(state.cap??state.limit??n*5);
 }
 function mentionToken(input){
  const end=input.selectionStart;
@@ -1623,7 +1702,7 @@ function renderChat(){
  const tag=room+':'+end+':'+rows.length;
  if(!document.hidden&&!sheet.open&&end){reads.set(room,end);saveRead(room)}
  if(toBottom.parentNode!==foot)foot.append(returnJump,toBottom);
- if(signature===tag)return;
+ if(signature===tag){inlineReviews(section);return}
  const follow=!signature||atBottom();
  const old=section.chatRows||[];
  const append=old.length>0&&rows.length>=old.length&&old.every((row,i)=>row===rows[i]);
@@ -1646,7 +1725,7 @@ function renderChat(){
   meta.firstElementChild.onclick=()=>messageActions(m);
   meta.firstElementChild.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();messageActions(m)}};
  }
- section.lastDay=day;
+ section.lastDay=day;inlineReviews(section);
  if(follow)main.scrollTop=main.scrollHeight;
  updateBottomButton();
  section.previousHeight=section.offsetHeight;

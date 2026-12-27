@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
-from . import activity, tasks, agy, onboarding
+from . import activity, tasks, agy, onboarding, review_center as rc
 
 
 MODES={"free":"自由聊天","discussion":"共同討論","individual":"各自回答"}
@@ -54,6 +54,7 @@ class Directory:
             db.execute(SCHEMA)
             db.execute(onboarding.SCHEMA)
             tasks.install(db)
+            rc.install(db)
             agy.install(db)
             from . import chairs
             chairs.install(db)
@@ -65,7 +66,7 @@ class Directory:
         with closing(sqlite3.connect(self.path)) as db:
             return {room:seq for room,seq in db.execute("SELECT room,seq FROM read_positions") if room in self.rooms}
 
-    def snapshot(self):
+    def snapshot(self,with_reviews=False):
         with self.lock, closing(sqlite3.connect(self.path)) as db:
             rooms=self.rooms.copy()
             cards={k:json.loads(data) for k,data in db.execute("SELECT room,data FROM cards") if k in rooms}
@@ -104,7 +105,15 @@ class Directory:
             from . import chairs
             projects={k:chairs.snapshot(db,k,p) for k in groups if (p:=chairs.load(db,k))}
             review_count=waiting_count+sum(bool(p.get("request"))+len(p["alerts"])+(p["until"]=="屋主發言")+sum(t["state"]=="待驗收" for t in p["tasks"]) for p in projects.values())
-            return dict(review_count=review_count,projects=projects,codex_supported=bool(self.links),identity_invites=bool(self.links),cli_providers=providers,sources=sources,source_notes=notes,agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
+            for room in groups:
+                info=live.setdefault(room,{})
+                project=projects.get(room,{})
+                info["next_step"]=rc.advice(project,info,presence)
+                info["can_continue"]=bool(info.get("idle") and info["next_step"].startswith("等待接話")
+                                          and not project.get("request") and not project.get("until"))
+                if info["can_continue"]:info["next_step"]=info["discussion_status"]+" · 點此繼續討論"
+            cards_for_owner=rc.cards(db,rooms,projects) if with_reviews else []
+            return dict(review_cards=cards_for_owner,review_count=review_count,projects=projects,codex_supported=bool(self.links),identity_invites=bool(self.links),cli_providers=providers,sources=sources,source_notes=notes,agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def restrict(self,room,enabled):
         with self.lock,closing(sqlite3.connect(self.path)) as db,db:
@@ -147,7 +156,7 @@ class Directory:
         changes=[label+("開啟" if data[k] else "關閉") for k,label in OPTIONS.items() if old[k]!=data[k]]
         self.group_notice(db,room,"屋主設定"+ "、".join([MODES[data["mode"]]]+changes))
 
-    def change(self, body, owner=None):
+    def change(self, body, owner=None, reviewer="屋主"):
         if not isinstance(body,dict):
             raise ValueError()
         op=body.get("op")
@@ -162,24 +171,31 @@ class Directory:
                     return dict(info,test="請傳送私訊測試",capabilities={},hint="請在住戶管理配對或撤銷 CLI。")
                 return resident_center.inspect(self,db,room,op=="resident_test",body if op=="resident_note" else None)
         with self.lock, closing(sqlite3.connect(self.path)) as db:
-            if op=="reviews":
+            if op in ("reviews","review_context"):
                 from . import chairs
                 db.execute("BEGIN")
                 projects={}
+                all_projects={}
                 for room in self.rooms:
                     if not room.startswith("group:"):continue
                     project=chairs.load(db,room)
                     if not project:continue
                     p=chairs.snapshot(db,room,project,preview=True)
+                    all_projects[room]=p.copy()
                     p["tasks"]=[t for t in p["tasks"] if t["state"]=="待驗收"]
                     if p.get("request") or p["tasks"] or p["alerts"] or p["until"]=="屋主發言":
                         projects[room]={k:p[k] for k in ("goal","term","chair","until","waiting","tasks","alerts","remaining_reminders","request","flow_rev")}
+                cards=rc.cards(db,self.rooms,all_projects)
+                history=rc.history(db,self.rooms)
+                if op=="review_context":
+                    return rc.context(db,body.get("room"),body.get("source"),cards+history)
                 db.row_factory=sqlite3.Row
                 pending=[dict(r) for r in db.execute("""SELECT room,id,event,title,note FROM assignments
                          WHERE state='waiting' ORDER BY updated DESC""")
                          if r["room"] in self.rooms and r["room"].startswith("direct:")]
                 keys=set(projects)|{r["room"] for r in pending}
-                return dict(rooms={k:self.rooms[k] for k in keys},projects=projects,tasks=pending)
+                return dict(rooms={k:self.rooms[k] for k in keys|{c["room"] for c in history}},projects=projects,tasks=pending,
+                            cards=cards,history=history)
             if isinstance(op,str) and op.startswith("intro_"):
                 return onboarding.handle(self,db,body,owner)
             if op=="cancel" and isinstance(body.get("ticket"),str) and self.links:
@@ -229,7 +245,9 @@ class Directory:
                 states=self.links.presence()
                 with db:
                     db.execute("BEGIN IMMEDIATE")
+                    entry=rc.capture(db,self.rooms,body)
                     chairs.configure(db,room,body,states)
+                    rc.record(db,entry,reviewer)
                 return {"ok":True}
             if op in ("discussion_schedule","discussion_pause","discussion_continue","discussion_summary","discussion_end"):
                 from .group_turns import control
@@ -268,7 +286,12 @@ class Directory:
                     raise ValueError("請選擇住戶的私聊。")
                 if op in ("task_create","task_approve") and db.execute("SELECT 1 FROM chat_only WHERE room=?",(room,)).fetchone():
                     raise ValueError("此住戶僅能聊天。")
+                entry=None
+                if op in ("task_cancel","task_approve"):
+                    entry=rc.capture(db,self.rooms,body)
+                    if "feedback" in body:rc.feedback(body)
                 result=tasks.owner(db,body)
+                rc.record(db,entry,reviewer)
             elif op=="mark_read":
                 room,seq=body.get("room"),body.get("seq")
                 if (not isinstance(room,str) or room not in self.rooms or type(seq) is not int or not 0<seq<2**63

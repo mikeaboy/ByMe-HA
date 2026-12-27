@@ -410,11 +410,13 @@ def describe(db,live,groups):
         if state=="paused":
             wait=(chairs.load(db,room) or {}).get("wait")
             if wait:note="主持人暫停 · "+wait["reason"][:32]
+        idle=False
         if state=="open":
             if cap==0:note="已暫停回覆" if not auto else "本輪沒有可用額度"
             elif used>=cap:note="達上限，未整理" if auto else "已達上限"
             elif not db.execute("SELECT 1 FROM group_turns WHERE seq=? AND (deadline IS NULL OR deadline>0)",(seq,)).fetchone():
-                note="等待住戶上線" if db.execute("SELECT 1 FROM round_reentry WHERE seq=? AND waiting=1",(seq,)).fetchone() else "暫停，無待回覆事件"
+                note="等待住戶上線" if db.execute("SELECT 1 FROM round_reentry WHERE seq=? AND waiting=1",(seq,)).fetchone() else "等待接話"
+                idle=note=="等待接話"
         if state=="failed" or (state=="open" and note and used<cap):
             error=db.execute("SELECT status FROM turn_results WHERE seq=? ORDER BY ended DESC LIMIT 1",(seq,)).fetchone()
             if error:note+=" · "+error[0]
@@ -428,7 +430,7 @@ def describe(db,live,groups):
         items=plans(db,room,seq)
         if items and state=="open" and not db.execute("SELECT 1 FROM group_turns WHERE seq=? AND wait_for IS NULL AND (deadline IS NULL OR deadline>0)",(seq,)).fetchone():
             note="休眠中 · 等待條件達成"
-        live.setdefault(room,{}).update(schedules=items,timer_remaining=remaining(db,seq),group_work=jobs,round_seq=seq,discussion_status=note or "討論中",discussion_state=state)
+        live.setdefault(room,{}).update(idle=idle and not items,schedules=items,timer_remaining=remaining(db,seq),group_work=jobs,round_seq=seq,discussion_status=note or "討論中",discussion_state=state)
 
 
 def reconnect(db, states):
@@ -538,6 +540,8 @@ def publish(db,key,mid,reply):
     db.execute("DELETE FROM turn_results WHERE room=? AND seq=? AND member=?",(room,seq,key))
     if not old and not final and (follow or late) and capacity(db,seq,cap,used)<=0:
         return False
+    raw=None
+    result=""
     if "\n[[TEAM:" in reply and reply.rstrip().endswith("]]"):
         reply,spec=reply.rstrip().rsplit("\n[[TEAM:",1)
         try:raw=json.loads(spec[:-2])
@@ -565,6 +569,15 @@ def publish(db,key,mid,reply):
         db.execute("""INSERT INTO chat_replies SELECT ?,? WHERE EXISTS(
                       SELECT 1 FROM chat_replies WHERE seq=?)""",(row.lastrowid,seq,seq))
     db.execute("INSERT INTO group_posts VALUES(?,?)",(row.lastrowid,actor))
+    if isinstance(raw,dict) and result.startswith("已執行"):
+        p=chairs.load(db,room)
+        if p and raw.get("op") in ("decide","close","pause","submit"):
+            if raw["op"]=="submit":
+                target=next((t for t in p["tasks"] if t["id"]==raw.get("id")),None)
+            else:target=p.get("wait" if raw["op"]=="pause" else "request")
+            if target:
+                target.update(origin=row.lastrowid,author=actor)
+                chairs.save(db,room,p)
     if old:
         db.execute("UPDATE previous_rounds SET used=used+1 WHERE seq=?",(seq,))
         if used+1>=cap:db.execute("DELETE FROM group_turns WHERE seq=?",(seq,))
@@ -586,6 +599,11 @@ def publish(db,key,mid,reply):
         resumed={r[0] for r in db.execute("SELECT member FROM round_reentry WHERE seq=? AND offered>0",(seq,))}
         waiting={r[0] for r in db.execute("SELECT member FROM round_reentry WHERE seq=? AND waiting=1",(seq,))}
         slots=capacity(db,seq,cap,used+1)-db.execute("SELECT count(*) FROM group_turns WHERE seq=? AND followup=1 AND wait_for IS NULL",(seq,)).fetchone()[0]
+        project=chairs.load(db,room) or {}
+        gated=project.get("request",{}).get("blocks",[])
+        if gated:
+            # Existing unrelated work may continue. Do not dispatch general replies for the decision.
+            allowed=allowed & {t["who"] for t in project["tasks"] if t["id"] not in gated and t["state"] in ("待接受","執行中")}
         for peer in ((set(json.loads(participants))|resumed) & allowed)-{key}-waiting:
             if slots<=0:break
             if mode["mode"]=="discussion" and db.execute(

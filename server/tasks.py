@@ -57,10 +57,10 @@ def owner(db,body):
         title=row["title"]
         if op=="task_cancel":
             db.execute("UPDATE assignments SET state='cancelled',updated=? WHERE id=?",(time.time(),row["id"]))
-            notice(db,room,title,"cancelled","屋主已取消。外部操作可能仍在執行。")
+            notice(db,room,title,"cancelled","屋主已取消。外部操作可能仍在執行。"+body.get("feedback",""))
             if db.execute("SELECT 1 FROM dispatch WHERE id=?",("task:"+row["event"],)).fetchone():
                 db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?)",(secrets.token_hex(16),room,
-                    "屋主取消任務 "+row["event"]+"，請停止後續工作並回報已執行項目。"))
+                    "屋主取消任務 "+row["event"]+"，請停止後續工作並回報已執行項目。"+body.get("feedback","")))
             return {"ok":True}
         if row["state"]!="waiting":raise ValueError("這項任務沒有等待授權。")
         text="任務｜"+title+"\n屋主同意以下單一請求，仍須遵守平台權限及確認流程。\n"+row["note"]
@@ -80,4 +80,6 @@ def report(path,room,event,state,note):
         if row[1] in FINAL or row[1]=="waiting":return None
         db.execute("UPDATE assignments SET state=?,note=?,updated=? WHERE event=?",(state,note,time.time(),event))
         notice(db,room,row[0],state,note)
+        if state=="waiting" and db.execute("SELECT 1 FROM sqlite_master WHERE name='review_origins'").fetchone():
+            db.execute("INSERT OR REPLACE INTO review_origins VALUES(?,last_insert_rowid())",(event,))
         return LABELS[state]

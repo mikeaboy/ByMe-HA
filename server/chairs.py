@@ -103,6 +103,8 @@ def configure(db,room,body,states):
         task["state"]="已完成" if body.get("accept") is True else "執行中"
         p["brief_dirty"]=True
         flow.assess(p,task,body["accept"])
+        if not body["accept"]:task["report"]=body.get("feedback","") or "屋主退回，請修改後重新提交"
+        flow.signal(p,"屋主已驗收，請推進下一步" if body["accept"] else "屋主已退回，請核對修改要求")
         log(p,"屋主驗收工作 "+str(task["id"])+" · "+task["state"])
         save(db,room,p)
         return
@@ -111,6 +113,7 @@ def configure(db,room,body,states):
         db.execute("DELETE FROM chairs WHERE room=?",(room,))
         return
     if p and goal.strip()!=p["goal"]:
+        p.pop("rework",None)
         for k in ("request","signal","checkpoint","warning"):p.pop(k,None)
         p["budget"]=0
         p.pop("brief",None)
@@ -171,15 +174,18 @@ def work_fields(db,room,task,preview):
     if preview and task["state"]=="待驗收" and task.get("evidence"):
         rows,_=memory.search(db,room,0,{"source":task["evidence"]})
         fields["preview"]=rows[0]["text"][:300] if rows else "原文已移除，請退回補件"
+    if task.get("origin"):fields["origin"]=task["origin"]
+    if task.get("versions"):fields["previous"]=task["versions"][-1]["result"]
     return fields
 
 
 def snapshot(db,room,p,preview=False):
     names=roster(db,room)
     name=lambda k:names.get(k,"未指定")
-    alerts=[dict(t["alert"],who=name(t["who"]),title=t["title"],state=t["state"],revision=t.get("revision",0),
+    alerts=[dict(t["alert"],source=t.get("source"),who=name(t["who"]),title=t["title"],state=t["state"],revision=t.get("revision",0),
                  report=t.get("report",""),refill=t["alert"]["code"]=="limit" and p.get("spent",0)>=PROJECT_LIMIT) for t in p["tasks"] if t.get("alert")]
-    return dict(request=p.get("request"),flow_rev=p.get("flow_rev",0),alerts=alerts,remaining_reminders=max(0,PROJECT_LIMIT-p.get("spent",0)),project_state=project_state(p),goal=p["goal"],term=p["term"],host=p["host"] if p["host"] in names else "",
+    waiting_member=(p.get("wait") or {}).get("member")
+    return dict(wait_name=names.get(waiting_member,""),due=(p.get("checkpoint") or {}).get("at"),wait_source=(p.get("wait") or {}).get("origin"),warning=p.get("warning",""),request=p.get("request"),flow_rev=p.get("flow_rev",0),alerts=alerts,remaining_reminders=max(0,PROJECT_LIMIT-p.get("spent",0)),project_state=project_state(p),goal=p["goal"],term=p["term"],host=p["host"] if p["host"] in names else "",
                 chair=name(p["host"]),phase=p["phase"],deputy=name(p["deputy"]),
                 waiting=(p.get("wait") or {}).get("reason",""),history=p["history"],
                 until={"work":"工作回報","owner":"屋主發言","online":"成員上線"}.get((p.get("wait") or {}).get("until"),""),
@@ -241,6 +247,8 @@ def prompt(db,room,seq,mid,floor=0):
     p=memory.scope(db,room,p,floor,row[0],host)
     data=snapshot(db,room,p)
     data.pop("alerts",None)
+    for field in ("wait_source","wait_name","due","warning"):data.pop(field,None)
+    for t in data["tasks"]:t.pop("previous",None)
     data.pop("request",None)
     data["records"]=memory.facts(p,host)
     if host:
@@ -263,6 +271,9 @@ def prompt(db,room,seq,mid,floor=0):
              UNION SELECT room FROM assignments WHERE state IN ('working','waiting')""",(time.time(),time.time()))}
         data["idle_silent"]=[name for k,name in roster(db,room).items() if k in p["ready"]
             and k!=p["host"] and k not in busy and k not in p["calls"] and name not in spoken]
+    gated=set(p.get("request",{}).get("blocks",[]))|set(p.get("rework",[]))
+    for task in data["tasks"]:
+        if task["id"] in gated:task["state"]="等待屋主決策，不執行此工作"
     data["voted"]=row[0] in p["votes"]
     data["candidates"]=[name for key,name in roster(db,room).items() if key in p["electors"] and key in p["ready"]]
     protocol=("工作操作需帶 id 及最新整數 revision。執行中可用 progress 回報 percent（遞增 0–99）、minutes（預計剩餘 1–1440 分鐘）、reason（進展）。"
@@ -272,7 +283,7 @@ def prompt(db,room,seq,mid,floor=0):
                 '最後另起一行 [[TEAM:{"term":"'+p["term"]+'","op":"accept","id":1,"revision":1,"reason":"說明"}]]。'
                 '投票時 op 為 vote、member 填姓名，不需 id。'+json.dumps(data,ensure_ascii=False)+"\n")
     return (protocol+'assign 可附 milestone、criteria、depends（已存在的前置工作 id 陣列），獨立工作可平行。依 skills_load 能力與負載分工。'
-        '主持用 check 加 minutes（5–1440）安排一次檢查，decide 加 options（2–4 選項）、risk（風險）請屋主決定，close 加 lesson（經驗）提出結案，reason 分別寫理由、問題或結案報告。需要屋主選擇或同意時務必送出 decide，不可只用文字說正在等候，缺資料時用 pause 配合 owner 並寫明需要的資料。決策不授予工具權限。待屋主決定勿重複發言。'
+        '主持用 check 加 minutes（5–1440）安排一次檢查，decide 加 options（2–4 選項）、risk（風險）、recommend（建議方案從1起）、why（理由），可用 blocks 列出受阻的工作編號、proof 指向本群成果序號請屋主決定，close 加 lesson（經驗）提出結案，reason 分別寫理由、問題或結案報告。需要屋主選擇或同意時務必送出 decide，不可只用文字說正在等候，缺資料時用 pause 配合 owner 並寫明需要的資料。決策不授予工具權限。待屋主決定勿重複發言。'
         '目標討論。主持人掌握成員狀態、實際能力和工作進度，推進目標，記錄成果、阻礙與下一步。'
         'progress.minutes 是各工作未更新的分鐘數。先核對待驗收與受阻工作，五分鐘無進展請確認原因或協調支援。沒有新進度勿重複發言，明確說明等待條件或整理結論。'
         '推舉中由臨時主持人先帶領討論，成員依能力、負載和成果說明理由並投票，可自薦。'
@@ -363,9 +374,12 @@ def operate(db,room,seq,key,raw,floor=0):
     if not isinstance(reason,str) or not reason.isprintable() or not reason.strip() or len(reason)>240:return "需要 1–240 字理由"
     if p.get("closed") or p.get("owner_hold"):return "專案已封存或屋主暫停"
     if p.get("request",{}).get("kind")=="結案":return "等待屋主確認結案"
+    if raw.get("id") in p.get("rework",[]):return "請主持人依屋主意見重新提案"
+    if p.get("request") and raw.get("id") in p["request"].get("blocks",[]):return "此工作等待屋主決定"
     if p.get("request") and op in ("call","pause","assign","check"):return "請等待屋主決定"
     if op in ("check","decide","close"):
         if key!=p["host"] or info[0]!="open":return "僅主持人可提出請求"
+        if "proof" in raw and (type(raw["proof"]) is not int or raw["proof"]<=floor):return "找不到可見成果"
         try:note=flow.propose(db,room,p,seq,op,raw,reason)
         except ValueError as exc:return str(exc)
         flow.changed(p)
@@ -386,7 +400,7 @@ def operate(db,room,seq,key,raw,floor=0):
             if until!="owner" and (not who or who==key):return "請指定其他成員"
             if until=="online" and who in p["ready"]:return "成員已上線"
             if until=="work" and not working(db,seq,who):return "無執行中的工作"
-            p["wait"]=dict(until=until,member=who,reason=reason)
+            p["wait"]=dict(until=until,member=who,reason=reason,origin=seq)
             db.execute("UPDATE round_control SET state='paused' WHERE seq=?",(seq,))
             db.execute("""UPDATE group_turns SET deadline=NULL WHERE seq=? AND deadline>0
                 AND member IN (SELECT room FROM agy) AND event NOT IN (SELECT event FROM agy WHERE event IS NOT NULL)""",(seq,))
@@ -440,6 +454,7 @@ def operate(db,room,seq,key,raw,floor=0):
         elif op=="submit":
             n=raw.get("evidence")
             if not evidence_exists(db,room,dict(task,evidence=n),floor):return "請先在本群提供成果，再附上可核對的原文序號"
+            task.pop("origin",None)
             task.update(result=reason,evidence=n)
         elif op=="approve" and not evidence_exists(db,room,task,floor):
             return "無法核對成果，請退回補件或交由屋主處理"
@@ -519,10 +534,10 @@ def monitor(db,room,p,row,now,transfer,returned):
     active=state=="open" and remaining>1 and settings(db,room)["mode"]!="individual"
     work=[]
     scheduled={k:due for k,due in db.execute("SELECT member,due FROM schedules WHERE room=?",(room,))}
-    blocked=p.get("request") or p.get("owner_hold") or p.get("wait") or state=="paused"
+    blocked=(p.get("request") and not p["request"].get("blocks")) or p.get("owner_hold") or p.get("wait") or state=="paused"
     for t in pending:
         t.setdefault("updated",now)
-        if t["state"]=="等前置":continue
+        if t["state"]=="等前置" or t["id"] in p.get("rework",[]) or t["id"] in p.get("request",{}).get("blocks",[]):continue
         if blocked or t.get("acked") or t.get("alert"):continue
         member=t["who"]
         rev=t.get("revision",0)

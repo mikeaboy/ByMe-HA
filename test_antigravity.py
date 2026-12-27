@@ -1905,6 +1905,107 @@ class ChairTests(unittest.TestCase):
         self.assertEqual(self.board()["flow"]["milestones"]["製作"],[1,2])
         self.assertEqual(next(t for t in self.project()["tasks"] if t["id"]==2)["state"],"待接受")
 
+    def test_card_origin_decision_and_race(self):
+        self.setup_team()
+        self.do(self.key,"decide",options=["短","長"],risk="用量",recommend=1,why="便宜")
+        item=self.d.change(dict(op="reviews"))["cards"][0]
+        self.assertIn("便宜",item["detail"])
+        self.assertGreater(item["source"],self.round_id)
+        query=dict(op="review_context",room=self.room,source=item["source"])
+        self.assertIn(item["source"],[m["seq"] for m in self.d.change(query)["rows"]])
+        with self.assertRaises(ValueError):self.d.change(dict(query,room="direct:else"))
+        self.assertFalse(self.d.snapshot()["review_cards"])
+        self.assertEqual(self.d.snapshot(with_reviews=True)["review_cards"][0],item)
+        def choose(i):
+            try:self.d.change(item["actions"][i][1]);return True
+            except ValueError:return False
+        with ThreadPoolExecutor(2) as pool:self.assertEqual(sum(pool.map(choose,[0,1])),1)
+        data=self.d.change(dict(op="reviews"))
+        self.assertEqual(len(data["history"]),1)
+        self.assertFalse(data["cards"])
+
+    def test_card_return_feedback_and_missing_source(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.do(self.other,"accept",id=1)
+        proof=self.proof()
+        self.work(self.other,"submit",id=1,revision=2,evidence=proof)
+        card=self.d.change(dict(op="reviews"))["cards"][0]
+        self.assertEqual(card["proof"],proof)
+        with self.db:self.db.execute("DELETE FROM messages WHERE seq=?",(proof,))
+        with self.assertRaises(ValueError):self.d.change(card["actions"][0][1])
+        self.d.change(dict(card["actions"][1][1],feedback="補來源"))
+        self.assertEqual(self.project()["tasks"][0]["report"],"補來源")
+        self.assertEqual(self.d.change(dict(op="reviews"))["history"][0]["feedback"],"補來源")
+
+    def test_card_block_scope(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.assertIn("已執行",self.work(self.key,"assign",member="B"))
+        self.work(self.key,"decide",options=["甲","乙"],risk="費用",blocks=[1])
+        self.assertIn("等待屋主",self.work(self.other,"accept",id=1,revision=1))
+        self.assertIn("已執行",self.work(self.other,"accept",id=2,revision=1))
+        self.assertEqual(self.d.change(dict(op="reviews"))["cards"][0]["blocked"],1)
+
+    def test_idle_advice(self):
+        from server import review_center
+        live=dict(idle=True,discussion_state="open",discussion_status="等待接話",used=8,cap=1000)
+        self.assertIn("繼續討論",review_center.advice({},live,{}))
+        self.assertIn("手動暫停",review_center.advice({},dict(live,discussion_state="paused"),{}))
+
+    def test_reject_foreign_proof(self):
+        self.setup_team()
+        with self.db:
+            n=self.db.execute("INSERT INTO messages(room,id,body) VALUES('direct:else','hidden','secret')").lastrowid
+        self.assertIn("找不到",self.work(self.key,"decide",options=["甲","乙"],risk="費用",proof=n))
+        self.assertFalse(self.d.change(dict(op="reviews"))["cards"])
+
+    def test_quiet_room_can_continue_but_pause_wins(self):
+        self.setup_team()
+        self.quiet()
+        with self.db:
+            self.db.execute("UPDATE discussions SET used=8,cap=1000")
+            self.db.execute("DELETE FROM round_reentry")
+        live=self.d.snapshot()["live"][self.room]
+        self.assertTrue(live["can_continue"],live)
+        self.assertIn("等待接話",live["next_step"])
+        self.action("pause")
+        live=self.d.snapshot()["live"][self.room]
+        self.assertFalse(live["can_continue"])
+        self.assertIn("手動暫停",live["next_step"])
+
+    def test_review_hold_does_not_wake(self):
+        self.setup_team()
+        self.flow_action("budget",limit=1)
+        self.work(self.key,"decide",options=["a","b"],risk="none")
+        self.quiet()
+        self.action("pause")
+        c=self.d.change(dict(op="reviews"))["cards"][0]
+        self.d.change(c["actions"][0][1],reviewer="Kai")
+        self.assertFalse(self.watch_tick())
+        self.assertEqual(self.board()["flow"]["budget"],1)
+        self.assertEqual(self.d.change(dict(op="reviews"))["history"][0]["actor"],"Kai")
+
+    def test_private_result_follows_approved_event(self):
+        from server import tasks
+        with patch.object(self.links,"presence",return_value={self.key:"online"}):
+            self.d.change(dict(op="task_create",room=self.key,id="task1",title="測試"))
+            event=self.db.execute("SELECT event FROM assignments").fetchone()[0]
+            tasks.report(self.path,self.key,event,"waiting","核准一次")
+            tasks.report(self.path,self.key,event,"waiting","核准一次")
+            inbox=self.d.change(dict(op="reviews"))
+            self.assertEqual(len(inbox["cards"]),1)
+            c=inbox["cards"][0]
+            self.assertIn("核准一次",self.db.execute("SELECT body FROM messages WHERE seq=?",(c["source"],)).fetchone()[0])
+            self.d.change(c["actions"][0][1])
+            with self.assertRaises(ValueError):self.d.change(c["actions"][0][1])
+            new=self.db.execute("SELECT event FROM assignments").fetchone()[0]
+            tasks.report(self.path,self.key,new,"failed","無連線")
+            result=self.d.change(dict(op="reviews"))
+            self.assertFalse(result["cards"])
+            self.assertIn("無連線",result["history"][0]["status"])
+            self.assertEqual(self.db.execute("SELECT event FROM assignments").fetchone()[0],new)
+
     def test_flow_decision_once(self):
         self.setup_team()
         options=dict(options=["甲","乙"],risk="可能延期")

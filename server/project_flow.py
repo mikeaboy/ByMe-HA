@@ -186,7 +186,12 @@ def owner(db,room,p,body):
         i=body.get("choice")
         if type(i)!=int or not 0<=i<len(req["options"]):raise ValueError("請選擇有效方案")
         answer=req["options"][i]
+        if i<len(req["options"])-1:
+            for source in (req.get("proof"),req.get("origin")):
+                if source and not db.execute("SELECT 1 FROM messages WHERE room=? AND seq=?",(room,source)).fetchone():
+                    raise ValueError("依據已移除，請退回重議")
         note=req["title"]+" → "+answer
+        if body.get("feedback"):note+=" · "+body["feedback"]
         if req["kind"]=="結案" and i==0:
             verify_close(db,room,p)
             p["closed"]=dict(at=int(time.time()),report=req["title"],summary=report(db,room,p))
@@ -197,7 +202,12 @@ def owner(db,room,p,body):
             cancel_pending(db,room)
             db.execute("UPDATE round_control SET state='ended',event=NULL WHERE room=?",(room,))
         else:
-            signal(p,"屋主已決定，請依核准範圍繼續")
+            if i==len(req["options"])-1:
+                p["rework"]=req.get("blocks",[])
+                signal(p,"屋主已退回，請修正後重新提出，勿執行原方案")
+            else:
+                p.pop("rework",None)
+                signal(p,"屋主已決定，請依核准範圍繼續")
         p["choices"]=(p.get("choices",[])+[dict(text=note,source=req["source"])])[-20:]
         p.pop("request")
     else:raise ValueError("未知專案操作")
@@ -230,10 +240,26 @@ def propose(db,room,p,seq,op,raw,reason):
         options=raw.get("options")
         if not isinstance(options,list) or not 2<=len(options)<=4:raise ValueError("需要二至四個方案")
         options=[line(x,60) for x in options]
-        if len(set(options))!=len(options):raise ValueError("方案不能重複")
+        if "退回重議" in options or len(set(options))!=len(options):raise ValueError("方案不能重複")
         detail=line(raw.get("risk"),300)
         options.append("退回重議")
-    p["request"]=dict(key=secrets.token_hex(12),kind="結案" if op=="close" else "決策",
+    extra={}
+    if op=="decide":
+        rec=raw.get("recommend")
+        if rec is not None:
+            if type(rec) is not int or not 1<=rec<len(options):raise ValueError("請核對建議選項")
+            extra.update(recommend=rec,why=line(raw.get("why"),180))
+        ids=raw.get("blocks",[])
+        valid={t["id"] for t in p["tasks"] if t["state"] in ("執行中","受阻","待接受")}
+        if not isinstance(ids,list) or len(ids)>20 or any(type(x)!=int or x not in valid for x in ids):
+            raise ValueError("請核對受影響工作")
+        extra["blocks"]=sorted(set(ids)|set(p.get("rework",[])))
+        if "proof" in raw:
+            proof=raw["proof"]
+            if type(proof) is not int or not 0<proof<2**63 or not db.execute("SELECT 1 FROM messages JOIN group_posts USING(seq) WHERE room=? AND seq=?",(room,proof)).fetchone():
+                raise ValueError("找不到本群成果")
+            extra["proof"]=proof
+    p["request"]=dict(**extra,key=secrets.token_hex(12),kind="結案" if op=="close" else "決策",
                       source=seq,title=reason,detail=detail,options=options)
     if op=="close":
         summary=report(db,room,p)
@@ -305,7 +331,7 @@ def observe(db,room,key,seq,text):
     from . import chairs
     p=chairs.load(db,room)
     if not p or p.get("closed"):return False
-    if p.get("request"):return True
+    if p.get("request"):return not p["request"].get("blocks")
     if "【ByMe · 已執行" in text:return False
     if key==p["host"] and p.pop("signal",None):
         chairs.save(db,room,p)
@@ -343,5 +369,8 @@ def context(db,room,p,names,floor):
         pack["lessons"]=p.get("lessons",[])[-2:]
     pack["decisions"]=[d["text"] for d in p.get("choices",[]) if d["source"]>floor][-3:]
     if p.get("checkpoint",{}).get("source",0)>floor:pack["checkpoint"]=p["checkpoint"]
-    if p.get("request"):pack["pending"]=True
+    if p.get("request"):
+        pack["pending"]=True
+        pack["blocked_tasks"]=p["request"].get("blocks",[])
+    if p.get("rework"):pack["revise_before_work"]=p["rework"]
     return pack
