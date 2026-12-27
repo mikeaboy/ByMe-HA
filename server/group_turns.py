@@ -22,6 +22,7 @@ def install(db):
     db.execute(SCHEMA)
     db.execute("CREATE TABLE IF NOT EXISTS peer_grants(seq INTEGER,member TEXT,PRIMARY KEY(seq,member))")
     db.executescript("""
+    CREATE TABLE IF NOT EXISTS free_stalls(seq INTEGER PRIMARY KEY,since REAL,tried TEXT);
     CREATE TABLE IF NOT EXISTS round_reentry(room TEXT,seq INTEGER,member TEXT,
         waiting INTEGER,offered INTEGER,continued INTEGER DEFAULT 0,PRIMARY KEY(seq,member));
     CREATE TABLE IF NOT EXISTS group_rules(room TEXT PRIMARY KEY, rules TEXT NOT NULL);
@@ -30,6 +31,9 @@ def install(db):
     CREATE TABLE IF NOT EXISTS group_limits(room TEXT PRIMARY KEY, cap INTEGER);
     CREATE TABLE IF NOT EXISTS discussions(room TEXT PRIMARY KEY,seq INTEGER,cap INTEGER,used INTEGER,participants TEXT);
     CREATE TABLE IF NOT EXISTS round_control(room TEXT PRIMARY KEY,seq INTEGER UNIQUE,state TEXT,auto INTEGER,event TEXT);
+    CREATE TRIGGER IF NOT EXISTS clear_free_stall AFTER DELETE ON round_control BEGIN
+        DELETE FROM free_stalls WHERE seq=old.seq;
+    END;
     INSERT OR IGNORE INTO round_control SELECT room,seq,'open',0,NULL FROM discussions;
     CREATE TRIGGER IF NOT EXISTS drop_control AFTER DELETE ON discussions BEGIN
         DELETE FROM round_control WHERE seq=old.seq;
@@ -62,7 +66,7 @@ def install(db):
     if "rejoined" not in {row[1] for row in db.execute("PRAGMA table_info(group_turns)")}:
         db.execute("ALTER TABLE group_turns ADD COLUMN rejoined INTEGER NOT NULL DEFAULT 0")
     columns={r[1] for r in db.execute("PRAGMA table_info(group_turns)")}
-    for col,kind in (("working","INTEGER DEFAULT 0"),("wait_for","TEXT"),("woken","INTEGER DEFAULT 0")):
+    for col,kind in (("supplement","INTEGER DEFAULT 0"),("working","INTEGER DEFAULT 0"),("wait_for","TEXT"),("woken","INTEGER DEFAULT 0")):
         if col not in columns:db.execute("ALTER TABLE group_turns ADD COLUMN "+col+" "+kind)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS schedules(event TEXT PRIMARY KEY,room TEXT,seq INTEGER,member TEXT,
@@ -115,6 +119,7 @@ def enqueue(db,room,seq,eligible):
     previous=db.execute("SELECT seq,used FROM discussions WHERE room=?",(room,)).fetchone()
     used=0
     if previous:
+        db.execute("DELETE FROM free_stalls WHERE seq=?",(previous[0],))
         db.execute("DELETE FROM timer_fires WHERE seq=?",(previous[0],))
         for k,kind in db.execute("SELECT member,kind FROM schedules WHERE room=?",(room,)):
             journal(db,k,"屋主已發言，進入新輪" if kind=="owner" else "換輪取消等待")
@@ -324,6 +329,7 @@ def control(db,room,seq,action,states):
         if action=="pause" and state=="paused" and (chairs.load(db,room) or {}).get("wait"):
             chairs.owner_control(db,room,action)
             return
+        db.execute("UPDATE free_stalls SET since=? WHERE seq=?",(time.time(),seq))
         chairs.owner_control(db,room,action)
         for k in members(db,room):
             journal(db,k,{"end":"屋主結束討論","pause":"屋主暫停討論","continue":"屋主繼續討論"}[action])
@@ -384,8 +390,51 @@ def control(db,room,seq,action,states):
         db.execute("UPDATE round_reentry SET waiting=0 WHERE seq=? AND member IN (SELECT member FROM group_turns WHERE seq=?)",(seq,seq))
 
 
+def recover_free(db,states):
+    """One persistent stall per ordinary parallel room. Never retry a model call."""
+    now=time.time()
+    rows=db.execute("""SELECT room,seq,cap,used,participants FROM discussions
+        JOIN round_control USING(room,seq) WHERE state='open' AND used<cap
+        AND NOT EXISTS(SELECT 1 FROM chairs c WHERE c.room=discussions.room)
+        AND NOT EXISTS(SELECT 1 FROM schedules s WHERE s.seq=discussions.seq)
+        AND NOT EXISTS(SELECT 1 FROM group_turns t WHERE t.seq=discussions.seq AND t.wait_for IS NOT NULL)""").fetchall()
+    for room,seq,cap,used,people in rows:
+        mode=settings(db,room)
+        if mode["mode"]!="free" or not mode["parallel"]:continue
+        stall=db.execute("SELECT since,tried FROM free_stalls WHERE seq=?",(seq,)).fetchone()
+        if not stall:
+            # Never reopen historical idle rooms on upgrade or prompt a solo resident.
+            if len(json.loads(people))<2 or not db.execute(
+                    "SELECT 1 FROM group_turns WHERE seq=? AND (deadline IS NULL OR deadline>?)",
+                    (seq,now)).fetchone():continue
+            db.execute("INSERT INTO free_stalls VALUES(?,?,'[]')",(seq,now))
+            continue
+        since,tried=stall[0],json.loads(stall[1])
+        elapsed=now-since
+        if elapsed<30 or len(tried)>=2 or (tried and elapsed<60):continue
+        if db.execute("SELECT 1 FROM group_turns WHERE seq=? AND supplement=1 AND (deadline IS NULL OR deadline>0)",(seq,)).fetchone():continue
+        pending=db.execute("""SELECT count(*) FROM group_turns WHERE seq=? AND followup=1
+            AND (deadline IS NULL OR deadline>0)""",(seq,)).fetchone()[0]
+        if capacity(db,seq,cap,used)<=pending:continue
+        last=db.execute("""SELECT reply,member FROM group_sources JOIN project_authors ON seq=reply
+            WHERE target=? ORDER BY reply DESC LIMIT 1""",(seq,)).fetchone()
+        anchor,sender=last if last else (None,None)
+        candidates={k for k, in db.execute("SELECT member FROM round_reentry WHERE seq=? AND waiting=0",(seq,))}
+        for key in sorted((candidates & members(db,room))-set(tried),key=lambda k:(k==sender,k)):
+            if states.get(key)!="online" or (key==sender and elapsed<60):continue
+            if db.execute("""SELECT 1 FROM group_turns WHERE member=? AND (deadline IS NULL OR deadline>0)
+                UNION ALL SELECT 1 FROM turn_results WHERE member=? AND seq=?
+                UNION ALL SELECT 1 FROM schedules WHERE member=?""",(key,key,seq,key)).fetchone():continue
+            if not chairs.offer(db,room,seq,key):continue
+            db.execute("UPDATE group_turns SET source=?,supplement=1 WHERE seq=? AND member=?",(anchor,seq,key))
+            db.execute("UPDATE free_stalls SET tried=? WHERE seq=?",(json.dumps(tried+[key]),seq))
+            journal(db,key,"自由聊天自動補話 · 第 %d 次"%(len(tried)+1))
+            break
+
+
 def settle(db,states):
     defer=chairs.tick(db,states)
+    recover_free(db,states)
     wake_waiters(db,states)
     rows=db.execute("""SELECT room,seq,cap,used,state,auto,event FROM round_control JOIN discussions USING(room,seq)
         WHERE state IN ('open','summary')""").fetchall()
@@ -437,6 +486,12 @@ def describe(db,live,groups):
             note="已檢查 · 等待新進度"
         elif project and idle and note=="等待接話" and project.get("dry",0)>=3:
             note="主持提醒額度已用完"
+        stall=db.execute("SELECT since,tried FROM free_stalls WHERE seq=?",(seq,)).fetchone()
+        if (stall and not project and not plans(db,room,seq) and state=="open" and used<cap
+                and settings(db,room)["mode"]=="free" and settings(db,room)["parallel"]
+                and time.time()-stall[0]>=15):
+            count=len(json.loads(stall[1]))
+            note=(note or "討論中")+" · 等待 %d 秒 · 自動補話 %d/2"%(time.time()-stall[0],count)
         items=plans(db,room,seq)
         if items and state=="open" and not db.execute("SELECT 1 FROM group_turns WHERE seq=? AND wait_for IS NULL AND (deadline IS NULL OR deadline>0)",(seq,)).fetchone():
             note="休眠中 · 等待條件達成"
@@ -546,6 +601,7 @@ def publish(db,key,mid,reply):
             return isinstance(data,dict) and schedule(db,key,mid,data.get("kind"),data.get("minutes",0),data.get("member",""),data.get("reason",""))
         return schedule(db,key,mid,"work",target=spec)
     if reply.strip()=="[[PASS]]":raise ReplyRequired()
+    supplement=db.execute("SELECT supplement FROM group_turns WHERE event=?",(mid,)).fetchone()[0]
     db.execute("DELETE FROM group_turns WHERE event=?",(mid,))
     db.execute("DELETE FROM turn_results WHERE room=? AND seq=? AND member=?",(room,seq,key))
     if not old and not final and (follow or late) and capacity(db,seq,cap,used)<=0:
@@ -595,6 +651,8 @@ def publish(db,key,mid,reply):
         if used+1>=cap:db.execute("DELETE FROM group_turns WHERE seq=?",(seq,))
         return True
     db.execute("UPDATE round_reentry SET offered=? WHERE seq=? AND member=?",(row.lastrowid,seq,key))
+    if not supplement:
+        db.execute("UPDATE free_stalls SET since=?,tried='[]' WHERE seq=?",(time.time(),seq))
     db.execute("UPDATE discussions SET used=used+1 WHERE room=?",(room,))
     if final:
         chairs.record(db,room,key,"已送出討論結論")
@@ -606,7 +664,7 @@ def publish(db,key,mid,reply):
             chairs.owner_control(db,room,"end")
         db.execute("DELETE FROM round_reentry WHERE seq=?",(seq,))
         db.execute("DELETE FROM group_turns WHERE seq=?",(seq,))
-    elif not idle_dispatch and not late and not flow.observe(db,room,key,seq,reply) and capacity(db,seq,cap,used+1)>0 and mode["mode"]!="individual" and (mode["mode"]=="free" or not follow):
+    elif not supplement and not idle_dispatch and not late and not flow.observe(db,room,key,seq,reply) and capacity(db,seq,cap,used+1)>0 and mode["mode"]!="individual" and (mode["mode"]=="free" or not follow):
         # A peer already notified can read the latest context. Never wake the sender itself.
         resumed={r[0] for r in db.execute("SELECT member FROM round_reentry WHERE seq=? AND offered>0",(seq,))}
         waiting={r[0] for r in db.execute("SELECT member FROM round_reentry WHERE seq=? AND waiting=1",(seq,))}
@@ -710,6 +768,8 @@ def context(db,room,floor,target,actor,mid,member_presence=None,measure=False):
         prompt+="等待已結束，只根據最新結果繼續討論，不重做原任務。"
     if retry and retry[1] and not follow:
         prompt+="屋主要求繼續討論，請從目前進度提供新觀點，不執行任務或操作設備。"
+    if db.execute("SELECT 1 FROM group_turns WHERE event=? AND supplement=1",(mid,)).fetchone():
+        prompt+="自由聊天自動補話，僅補充新觀點，不重做先前任務、不操作設備或執行外部工作。"
     prompt+="長時間群聊工作開始時用 group_work 登記 working，完成或失敗用原事件回報。等待工作時只能指定 working_members 中的另一戶，回傳 [[WAIT:住戶名稱]]。等待結果後只接話，不重做工作。"
     prompt+='可用 manage_wait 管理本人的等待。文字通道只在具體需要時單獨回傳 [[WAIT:{"kind":"timer","minutes":30,"reason":"原因"}]]。kind 可選 work（另填 member 為工作中住戶名稱）、message（同伴新發言）、owner（屋主新發言）、timer。可選 5–1440 分鐘作備援，timer 必填。本輪剩餘定時次數 '+str(remaining(db,target))+'。不能替別人排程。'
     if not summarizing:prompt+=chairs.prompt(db,room,target,mid,access_floor)

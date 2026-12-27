@@ -738,6 +738,83 @@ class TestAgy(unittest.TestCase):
         self.assertEqual(self.d.snapshot()["live"][self.room]["used"],2)
         self.assertEqual(group_turns.mentioned_names("＠小米 你好 @A、@A test@B.com",["小","小米","A","B"]),["小米","A"])
 
+    def stalled_chat(self):
+        a,b=self.pair(groups=True),self.pair(self.other,groups=True)
+        seq=self.message("test","group:room")
+        for job in group_turns.ready_jobs(self.db):group_turns.advance(self.links,job)
+        first,slow=self.post(a),self.post(b)
+        self.assertTrue(self.post(a,"reply",id=first["id"],text="first")["ok"])
+        self.states={self.key:"online",self.other:"online"}
+        self.start=time.time()
+        self.tick_chat(0)
+        return a,b,slow,seq
+
+    def tick_chat(self,seconds):
+        with patch("time.time",return_value=self.start+seconds),self.db:
+            group_turns.settle(self.db,self.states)
+
+    def test_free_slow_reply(self):
+        a,b,slow,seq=self.stalled_chat()
+        self.tick_chat(30)
+        self.assertFalse(group_turns.ready_jobs(self.db))
+        self.tick_chat(60)
+        self.tick_chat(61)
+        self.assertEqual(len(group_turns.ready_jobs(self.db)),1)
+        for job in group_turns.ready_jobs(self.db):group_turns.advance(self.links,job)
+        follow=self.post(a)
+        self.assertIn("自動補話",follow["text"])
+        self.assertTrue(self.post(a,"reply",id=follow["id"],text="extra")["ok"])
+        self.tick_chat(130)
+        self.assertFalse(group_turns.ready_jobs(self.db))
+        self.assertTrue(self.post(b,"reply",id=slow["id"],text="slow")["ok"])
+
+    def test_free_pause_and_capacity(self):
+        a,b,slow,seq=self.stalled_chat()
+        with self.db:group_turns.control(self.db,"group:room",seq,"pause",self.states)
+        self.tick_chat(65)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM group_turns").fetchone()[0],1)
+        with self.db:
+            group_turns.control(self.db,"group:room",seq,"continue",self.states)
+            self.db.execute("UPDATE discussions SET cap=2")
+        self.tick_chat(70)
+        self.tick_chat(140)
+        self.assertFalse(group_turns.ready_jobs(self.db))
+
+    def test_free_two_offers_and_restart(self):
+        a,b,slow,seq=self.stalled_chat()
+        # A third member has already answered and is idle.
+        c=self.card("C")
+        with self.db:
+            self.db.execute("INSERT INTO private_links(room,floor) VALUES(?,0)",(c,))
+            self.db.execute("INSERT INTO round_reentry(room,seq,member,waiting,offered) VALUES(?,?,?,0,1)",("group:room",seq,c))
+        self.states[c]="online"
+        self.tick_chat(30)
+        job=group_turns.ready_jobs(self.db)[0]
+        self.assertEqual(job[2],c)
+        with self.db:self.assertTrue(group_turns.publish(self.db,c,job[3],"additional idea"))
+        group_turns.install(self.db)
+        self.tick_chat(62)
+        self.assertEqual(len(group_turns.ready_jobs(self.db)),1)
+        self.tick_chat(130)
+        self.assertEqual(len(group_turns.ready_jobs(self.db)),1)
+        self.assertEqual(len(json.loads(self.db.execute("SELECT tried FROM free_stalls").fetchone()[0])),2)
+
+    def test_free_failure_and_end(self):
+        a,b,slow,seq=self.stalled_chat()
+        self.post(b,"fail",id=slow["id"],reason="timeout")
+        self.tick_chat(65)
+        self.assertEqual([job[2] for job in group_turns.ready_jobs(self.db)],[self.key])
+        with self.db:group_turns.control(self.db,"group:room",seq,"end",self.states)
+        self.tick_chat(140)
+        self.assertFalse(group_turns.ready_jobs(self.db))
+
+    def test_free_respects_mode(self):
+        a,b,slow,seq=self.stalled_chat()
+        for mode in (dict(mode="individual"),dict(mode="discussion"),dict(parallel=False)):
+            with self.db:self.db.execute("INSERT OR REPLACE INTO chat_modes VALUES(?,?)",("group:room",json.dumps(mode)))
+            self.tick_chat(70)
+            self.assertFalse(group_turns.ready_jobs(self.db))
+
     def test_group_followup_limit(self):
         a=self.pair(groups=True)
         b=self.pair(self.other,groups=True)
