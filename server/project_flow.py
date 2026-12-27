@@ -346,21 +346,30 @@ def resume(db,room,p,row,now):
     auto=p.get("autonomous",False)
     last_slot=auto and left==1 and not db.execute("SELECT 1 FROM round_control WHERE seq=? AND auto=1",(seq,)).fetchone()
     exhausted=state=="done" or left<=0 or last_slot
-    if auto and exhausted and not p.get("signal") and not p.get("checkpoint"):
+    overdue=[]
+    reason=p.get("signal")
+    if auto and exhausted and not reason and not p.get("checkpoint"):
         if db.execute("SELECT 1 FROM group_turns WHERE room=? AND (deadline IS NULL OR deadline>0)",(room,)).fetchone():
             p.pop("end_seq",None)
             return False
-        # One project review per outcome, even across system-created rounds.
-        if p.get("continued_epoch")==p.get("epoch",0) or p.get("warning"):return False
-        if any(t.get("alert") or t["state"] in ("受阻","待驗收") or t.get("eta",0)>now for t in p["tasks"]):return False
+        if p.get("warning") or any(t.get("alert") or t["state"] in ("受阻","待驗收") for t in p["tasks"]):return False
         if not db.execute("SELECT 1 FROM discussions WHERE seq=? AND used>0",(seq,)).fetchone():return False
-        if p.get("end_seq")!=seq:
-            p.update(end_seq=seq,end_since=now)
-            return False
-        if now-p["end_since"]<30:return False
-        signal(p,"本輪結束，請核對目標與下一步，無新進度時等待")
-    if not p.get("signal") or quota(p,now)["reason"]:return False
-    if auto and exhausted and any(t.get("alert") or t["state"] in ("待驗收","受阻") for t in p["tasks"]) and p.get("signal","").startswith("本輪結束"):return False
+        # Recompute on each tick. A blocked dispatch must not leave a stale wake.
+        overdue=[t for t in p["tasks"] if t["state"] in ("待接受","執行中")
+                 and not t.get("acked") and t["id"] not in p.get("rework",[])
+                 and t.get("notified")!=t.get("revision",0)
+                 and now>=max(t.setdefault("updated",now)+300,t.get("eta",0))]
+        if overdue:
+            reason="工作 "+ "、".join(str(t["id"]) for t in overdue)+" 已到追蹤時間，請確認進度，勿重複派工"
+        else:
+            if p.get("continued_epoch")==p.get("epoch",0) or any(t.get("eta",0)>now for t in p["tasks"]):return False
+            if p.get("end_seq")!=seq:
+                p.update(end_seq=seq,end_since=now)
+                return False
+            if now-p["end_since"]<30:return False
+            reason="本輪結束，請核對目標與下一步，無新進度時等待"
+    if not reason or quota(p,now)["reason"]:return False
+    if auto and exhausted and any(t.get("alert") or t["state"] in ("待驗收","受阻") for t in p["tasks"]) and reason.startswith("本輪結束"):return False
     if state=="open" and left>1:return True
     if state=="open" and left>0 and not last_slot:
         p["warning"]="本輪僅餘總結額度，請確認下一步"
@@ -382,7 +391,7 @@ def resume(db,room,p,row,now):
     limit=db.execute("SELECT cap FROM group_limits WHERE room=?",(room,)).fetchone()
     cap=min(3,limit[0] if limit else 3)
     if cap<2:return False
-    msg="專案延續 · "+p["signal"]+"。僅供進度核對，不新增操作授權。"
+    msg="專案延續 · "+reason+"。僅供進度核對，不新增操作授權。"
     n=db.execute("INSERT INTO messages(id,room,body) VALUES(?,?,?)",
                  ("reply:group:project:"+secrets.token_hex(16),room,msg)).lastrowid
     db.execute("INSERT INTO group_posts VALUES(?,?)",(n,"ByMe 系統"))
@@ -397,7 +406,8 @@ def resume(db,room,p,row,now):
     if not auto:p["budget"]-=1
     p.update(continued_epoch=p.get("epoch",0),calls=[],auto_round=n)
     charge(p,now)
-    p.pop("signal")
+    for t in overdue:t.update(notified=t.get("revision",0),notified_at=now)
+    p.pop("signal",None)
     p.pop("warning",None)
     changed(p)
     chairs.log(p,msg)

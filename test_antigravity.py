@@ -2232,6 +2232,44 @@ class ChairTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.flow_action("profile",member="direct:outside",text="無")
         self.assertEqual(self.project()["tasks"][0]["criteria"],"交付檔案")
 
+    def exhausted_assignment(self):
+        self.setup_team()
+        self.flow_action("budget",limit=0,autonomous=True)
+        self.quiet()
+        with self.db:self.db.execute("UPDATE discussions SET used=cap")
+        self.watch_tick(1)
+        self.watch_tick(32)
+        self.reconnect()
+        self.do(self.key,"assign",member="B")
+        self.do(self.other,"accept",id=1)
+        self.answer(self.key,"等你回報短片成果")
+        self.reconnect()
+        self.assertEqual(self.db.execute("SELECT used,cap FROM discussions").fetchone(),(3,3))
+        self.watch_tick(310)
+        self.assertFalse(self.db.execute("SELECT member FROM group_turns").fetchall())
+        self.watch_tick(350)
+        self.assertEqual(self.db.execute("SELECT member FROM group_turns").fetchall(),[(self.key,)])
+        self.reconnect()
+
+    def test_cross_round_assignment_recovers_without_owner(self):
+        self.exhausted_assignment()
+        self.do(self.key,"call",member="B")
+        self.do(self.other,"submit",id=1)
+        self.assertEqual(self.project()["tasks"][0]["state"],"待驗收")
+        self.assertEqual(self.board()["flow"]["quota"]["remaining"],3)
+
+    def test_cross_round_reminder_once_without_progress(self):
+        self.exhausted_assignment()
+        self.answer(self.key,"仍然在等待短片")
+        self.reconnect()
+        seq=self.db.execute("SELECT seq FROM discussions").fetchone()
+        for n in range(1,49):
+            self.watch_tick(n*3600)
+            self.assertFalse(self.db.execute("SELECT member FROM group_turns").fetchall())
+        self.assertEqual(self.db.execute("SELECT seq FROM discussions").fetchone(),seq)
+        from server import chairs
+        self.assertTrue(chairs.load(self.db,self.room)["tasks"][0]["alert"])
+
     def test_autonomous_round_is_opt_in_and_does_not_loop(self):
         self.setup_team()
         self.quiet()
