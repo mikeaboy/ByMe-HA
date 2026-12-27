@@ -170,7 +170,7 @@ class Directory:
                     if not room.startswith("group:"):continue
                     project=chairs.load(db,room)
                     if not project:continue
-                    p=chairs.snapshot(db,room,project)
+                    p=chairs.snapshot(db,room,project,preview=True)
                     p["tasks"]=[t for t in p["tasks"] if t["state"]=="待驗收"]
                     if p["tasks"] or p["until"]=="屋主發言":
                         projects[room]={k:p[k] for k in ("goal","term","chair","until","waiting","tasks")}

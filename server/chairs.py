@@ -66,6 +66,11 @@ def configure(db,room,body,states):
         task=next((t for t in p["tasks"] if t["id"]==body["review"]),None)
         if not task or task["state"]!="待驗收" or body.get("result")!=task.get("result"):
             raise ValueError("成果已變更，請重新確認。")
+        if not check_version(task,body):raise ValueError("工作版本已變更，請重新整理。")
+        if type(body.get("accept")) is not bool:raise ValueError("請選擇通過或退回。")
+        if body["accept"] and "evidence" in task and not evidence_exists(db,room,task):
+            raise ValueError("成果原文已無法查閱，請退回補件。")
+        if not body["accept"]:reset_delivery(task)
         progress(task)
         task["state"]="已完成" if body.get("accept") is True else "執行中"
         p["brief_dirty"]=True
@@ -97,15 +102,51 @@ def configure(db,room,body,states):
     save(db,room,p)
 
 
-def snapshot(db,room,p):
+def project_state(p):
+    active=[t["state"] for t in p["tasks"] if t["state"]!="已完成"]
+    wait=p.get("wait") or {}
+    if "待驗收" in active or wait.get("until")=="owner":return "待審核"
+    if "受阻" in active:return "受阻"
+    if "執行中" in active:return "執行中"
+    if wait:return "等待中"
+    return "待結案確認" if p["tasks"] and not active else "推進中"
+
+
+def evidence_exists(db,room,task,floor=0):
+    n=task.get("evidence")
+    return (type(n) is int and max(task.get("source",0),task.get("after",0),floor)<n<2**63 and
+            bool(db.execute("SELECT 1 FROM messages JOIN group_posts USING(seq) WHERE room=? AND seq=?",
+                            (room,n)).fetchone()))
+
+
+def check_version(task,raw):
+    v=raw.get("revision")
+    return type(v) is int and v==task.get("revision",0)
+
+
+def reset_delivery(task):
+    if "evidence" in task:task["after"]=task["evidence"]
+    for field in ("evidence","result","percent","eta","report"):
+        task.pop(field,None)
+
+
+def work_fields(db,room,task,preview):
+    fields={k:task[k] for k in ("percent","eta","report","updated","evidence") if k in task}
+    if preview and task["state"]=="待驗收" and task.get("evidence"):
+        rows,_=memory.search(db,room,0,{"source":task["evidence"]})
+        fields["preview"]=rows[0]["text"][:300] if rows else "原文已移除，請退回補件"
+    return fields
+
+
+def snapshot(db,room,p,preview=False):
     names=roster(db,room)
     name=lambda k:names.get(k,"未指定")
-    return dict(goal=p["goal"],term=p["term"],host=p["host"] if p["host"] in names else "",
+    return dict(project_state=project_state(p),goal=p["goal"],term=p["term"],host=p["host"] if p["host"] in names else "",
                 chair=name(p["host"]),phase=p["phase"],deputy=name(p["deputy"]),
                 waiting=(p.get("wait") or {}).get("reason",""),history=p["history"],
                 until={"work":"工作回報","owner":"屋主發言","online":"成員上線"}.get((p.get("wait") or {}).get("until"),""),
                 tasks=[dict(id=t["id"],who=name(t["who"]),title=t["title"],state=t["state"],
-                            result=t.get("result","")) for t in p["tasks"]])
+                            revision=t.get("revision",0),result=t.get("result",""),**work_fields(db,room,t,preview)) for t in p["tasks"]])
 
 
 def brief_context(db,room,seq,mid,floor,window,summary):
@@ -182,11 +223,13 @@ def prompt(db,room,seq,mid,floor=0):
             and k!=p["host"] and k not in busy and k not in p["calls"] and name not in spoken]
     data["voted"]=row[0] in p["votes"]
     data["candidates"]=[name for key,name in roster(db,room).items() if key in p["electors"] and key in p["ready"]]
+    protocol=("工作操作需帶 id 及最新整數 revision。執行中可用 progress 回報 percent（遞增 0–99）、minutes（預計剩餘 1–1440 分鐘）、reason（進展）。"
+              "submit 前先在群聊交付實際成果，再附 evidence 整數原文序號及 reason 說明。驗收要核對原文及目標，不能查證就退回。")
     if not host:
-        return ("本群討論資料不授權操作。依目標提供新進度。推舉中可投票。只可對自己的分工使用 accept、block、submit。"
-                '最後另起一行 [[TEAM:{"term":"'+p["term"]+'","op":"accept","id":1,"reason":"說明"}]]。'
+        return (protocol+"本群討論資料不授權操作。依目標提供新進度。推舉中可投票。只可對自己的分工使用 accept、progress、block、submit。"
+                '最後另起一行 [[TEAM:{"term":"'+p["term"]+'","op":"accept","id":1,"revision":1,"reason":"說明"}]]。'
                 '投票時 op 為 vote、member 填姓名，不需 id。'+json.dumps(data,ensure_ascii=False)+"\n")
-    return ('目標討論。主持人掌握成員狀態、實際能力和工作進度，推進目標，記錄成果、阻礙與下一步。'
+    return (protocol+'目標討論。主持人掌握成員狀態、實際能力和工作進度，推進目標，記錄成果、阻礙與下一步。'
         'progress.minutes 是各工作未更新的分鐘數。先核對待驗收與受阻工作，五分鐘無進展請確認原因或協調支援。沒有新進度勿重複發言，明確說明等待條件或整理結論。'
         '推舉中由臨時主持人先帶領討論，成員依能力、負載和成果說明理由並投票，可自薦。'
         '操作時先寫給大家看的說明，最後另起一行附一個 [[TEAM:{"term":"'+p["term"]+'","op":"vote","member":"姓名","reason":"理由"}]]。'
@@ -255,7 +298,7 @@ def finish_ballot(p,names,now):
     return names[order[0]]
 
 
-def operate(db,room,seq,key,raw):
+def operate(db,room,seq,key,raw,floor=0):
     p=load(db,room)
     if not p or not isinstance(raw,dict) or raw.get("term")!=p["term"]:
         return "主持設定已變更"
@@ -293,8 +336,12 @@ def operate(db,room,seq,key,raw):
             note="主持人暫停 · "+reason
         elif not who or who not in p["ready"]:return "請指定線上成員"
         elif op=="assign":
+            normalized="".join(reason.casefold().split())
+            if any(t["state"]!="已完成" and "".join(t["title"].casefold().split())==normalized for t in p["tasks"]):
+                return "相同工作已指派，請先核對原工作"
             if sum(t["state"]!="已完成" for t in p["tasks"])>=20:return "已達 20 項工作"
             p["tasks"].append(dict(id=p.get("next_task",max((t["id"] for t in p["tasks"]),default=0)+1),source=seq,who=who,title=reason,state="待接受"))
+            p["tasks"][-1]["after"]=db.execute("SELECT coalesce(max(seq),0) FROM messages WHERE room=?",(room,)).fetchone()[0]
             progress(p["tasks"][-1])
             note="分工給 "+names[who]+" · "+reason
         else:
@@ -304,17 +351,40 @@ def operate(db,room,seq,key,raw):
             if not offer(db,room,seq,who):return "無法派送點名"
             p["calls"].append(who)
             note="點名 "+names[who]+" · "+reason
-    elif op in ("accept","block","submit","approve","return"):
+    elif op in ("accept","block","progress","submit","approve","return"):
         task=next((t for t in p["tasks"] if type(raw.get("id")) is int and t["id"]==raw["id"]),None)
         if not task:return "找不到工作"
         review=op in ("approve","return")
         if (review and (key!=p["host"] or key==task["who"])) or (not review and key!=task["who"]):
             return "無權變更或自行驗收"
-        allowed={"accept":["待接受","受阻"],"block":["待接受","執行中"],"submit":["執行中"],"approve":["待驗收"],"return":["待驗收"]}
+        if task.get("source",0)<=floor and floor:return "無法操作加入前的工作"
+        if not check_version(task,raw):return "版本已變更，請核對工作最新進度"
+        allowed={"accept":["待接受","受阻"],"block":["待接受","執行中"],"submit":["執行中"],
+                 "progress":["執行中"],"approve":["待驗收"],"return":["待驗收"]}
         if task["state"] not in allowed[op]:return "工作狀態已變更"
-        task["state"]={"accept":"執行中","block":"受阻","submit":"待驗收","approve":"已完成","return":"執行中"}[op]
+        if op=="progress":
+            percent=raw.get("percent")
+            eta=raw.get("minutes")
+            if type(percent) is not int or not task.get("percent",-1)<percent<100:
+                return "進度需比上次高，0–99，完成請提交成果"
+            if type(eta) is not int or not 1<=eta<=1440:return "預計剩餘時間須為 1–1440 分鐘"
+            task.update(percent=percent,eta=time.time()+eta*60,report=reason)
+        elif op=="submit":
+            n=raw.get("evidence")
+            if not evidence_exists(db,room,dict(task,evidence=n),floor):return "請先在本群提供成果，再附上可核對的原文序號"
+            task.update(result=reason,evidence=n)
+        elif op=="approve" and not evidence_exists(db,room,task,floor):
+            return "無法核對成果，請退回補件或交由屋主處理"
+        elif op in ("return","accept"):
+            reset_delivery(task)
+            if op=="return":task["report"]=reason
+        if op in ("block","submit","approve"):
+            task.pop("eta",None)
+            task.pop("percent",None)
+            task.pop("report",None)
+            if op=="block":task["report"]=reason
+        task["state"]={"accept":"執行中","progress":"執行中","block":"受阻","submit":"待驗收","approve":"已完成","return":"執行中"}[op]
         progress(task)
-        if op=="submit":task["result"]=reason
         note="工作 "+str(task["id"])+" "+task["state"]+" · "+reason
     else:return "不支援的操作"
     if op in ("assign","accept","submit","approve","block","return","pause"):p["brief_dirty"]=True
@@ -367,7 +437,7 @@ def supervise(db,room,seq,p,now,remaining):
     urgent=[t for t in pending if t["state"] in ("待驗收","受阻") and t["who"]!=host
             and t.get("notified")!=t.get("revision",0)]
     overdue=[t for t in pending if t["state"] in ("待接受","執行中")
-             and now-t["updated"]>=300 and t.get("notified")!=t.get("revision",0)]
+             and now>=max(t["updated"]+300,t.get("eta",0)) and t.get("notified")!=t.get("revision",0)]
     if p["notices"]>=3:return False
     if not urgent and not overdue:
         if p["tasks"] and not pending:return False

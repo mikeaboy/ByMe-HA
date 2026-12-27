@@ -1227,6 +1227,9 @@ class ChairTests(unittest.TestCase):
         self.term=self.project()["term"]
 
     def do(self,key,op,**kw):
+        if "id" in kw:
+            kw.setdefault("revision",next(t["revision"] for t in self.project()["tasks"] if t["id"]==kw["id"]))
+        if op=="submit":kw.setdefault("evidence",self.proof())
         body=dict(op=op,term=self.term,reason="進度",**kw)
         job=self.answer(key,"處理進度\n[[TEAM:"+json.dumps(body,ensure_ascii=False)+"]]")
         self.assertIn("完成短片",job["text"])
@@ -1297,7 +1300,7 @@ class ChairTests(unittest.TestCase):
             self.reconnect()
             self.do(self.key,action,id=1)
         self.assertEqual(self.project()["tasks"][0]["state"],"待驗收")
-        self.d.change(dict(op="chair_config",room=self.room,term=self.term,goal="完成短片",review=1,result="進度",accept=True))
+        self.d.change(dict(op="chair_config",room=self.room,term=self.term,goal="完成短片",review=1,revision=3,result="進度",accept=True))
         self.assertEqual(self.project()["tasks"][0]["state"],"已完成")
 
     def test_recall(self):
@@ -1677,7 +1680,7 @@ class ChairTests(unittest.TestCase):
         self.assertFalse(self.watch_tick(620))
         with self.db:
             result=chairs.operate(self.db,self.room,self.round_id,self.other,
-                dict(term=self.term,op="submit",id=1,reason="驗收資料"))
+                dict(term=self.term,op="submit",id=1,revision=2,evidence=self.proof(),reason="驗收資料"))
             self.assertIn("已執行",result)
         self.assertEqual(self.watch_tick(),[(self.key,)])
         self.quiet()
@@ -1718,3 +1721,74 @@ class ChairTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM schedules").fetchone()[0],1)
         self.assertEqual(self.watch_tick(),[(self.other,)])
         self.assertEqual(self.watch_tick(400),[(self.other,)])
+
+    def proof(self):
+        with self.db:
+            n=self.db.execute("INSERT INTO messages(room,id,body) VALUES(?,?,'可核對的成果')",
+                              (self.room,"reply:group:"+str(time.time_ns()))).lastrowid
+            self.db.execute("INSERT INTO group_posts VALUES(?,?)",(n,"B"))
+        return n
+
+    def work(self,key,op,**data):
+        from server import chairs
+        with self.db:
+            return chairs.operate(self.db,self.room,self.round_id,key,dict(term=self.term,op=op,reason="更新",**data))
+
+    def test_task_revision_heartbeat_and_deadline(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.assertIn("已指派",
+                      self.duplicate_assignment())
+        self.do(self.other,"accept",id=1)
+        self.assertIn("版本",self.work(self.other,"progress",id=1,revision=1,percent=20,minutes=15))
+        self.assertIn("已執行",self.work(self.other,"progress",id=1,revision=2,percent=20,minutes=15))
+        self.assertIn("進度",self.work(self.other,"progress",id=1,revision=3,percent=20,minutes=25))
+        self.assertEqual(self.board()["project_state"],"執行中")
+        self.assertEqual(self.board()["tasks"][0]["percent"],20)
+        self.quiet()
+        self.assertFalse(self.watch_tick(305))
+        self.assertEqual(self.watch_tick(905),[(self.key,)])
+
+    def duplicate_assignment(self):
+        from server import chairs
+        with self.db:
+            return chairs.operate(self.db,self.room,self.round_id,self.key,
+                                  dict(term=self.term,op="assign",member="A",reason=" 進 度 "))
+
+    def test_evidence_and_stale_approval(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.do(self.other,"accept",id=1)
+        self.assertIn("原文",self.work(self.other,"submit",id=1,revision=2,evidence=self.round_id))
+        n=self.proof()
+        self.assertIn("已執行",self.work(self.other,"submit",id=1,revision=2,evidence=n))
+        self.assertIn("可核對",self.d.change(dict(op="reviews"))["projects"][self.room]["tasks"][0]["preview"])
+        self.assertEqual(self.board()["project_state"],"待審核")
+        with self.db:self.db.execute("DELETE FROM messages WHERE seq=?",(n,))
+        self.assertIn("核對",self.work(self.key,"approve",id=1,revision=3))
+        self.assertIn("已執行",self.work(self.key,"return",id=1,revision=3))
+        self.assertIn("已執行",self.work(self.other,"submit",id=1,revision=4,evidence=self.proof()))
+        with self.assertRaises(ValueError):
+            self.d.change(dict(op="chair_config",room=self.room,term=self.term,goal="完成短片",review=1,revision=3,result="更新",accept=True))
+        self.assertIn("已執行",self.work(self.key,"approve",id=1,revision=5))
+        self.assertEqual(self.board()["project_state"],"待結案確認")
+
+    def test_paused_discussion_keeps_project_work(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.do(self.other,"accept",id=1)
+        self.action("pause")
+        board=self.board()
+        self.assertEqual(board["project_state"],"執行中")
+        self.assertEqual(board["discussion_state"],"已暫停")
+        self.quiet()
+        self.assertFalse(self.watch_tick(310))
+
+    def test_evidence_outside_group_is_rejected(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.do(self.other,"accept",id=1)
+        n=self.proof()
+        with self.db:self.db.execute("UPDATE messages SET room=? WHERE seq=?",(self.key,n))
+        self.assertIn("原文",self.work(self.other,"submit",id=1,revision=2,evidence=n))
+        self.assertEqual(self.project()["tasks"][0]["state"],"執行中")

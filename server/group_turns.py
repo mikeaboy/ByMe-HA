@@ -548,7 +548,7 @@ def publish(db,key,mid,reply):
             if isinstance(raw,dict) and raw.get("op")=="brief":
                 result="摘要已更新" if updated else "摘要未更新，請核對主持權及版本"
             else:
-                result=chairs.operate(db,room,seq,key,raw)
+                result=chairs.operate(db,room,seq,key,raw,floor=job[3])
                 if updated:result+=" · 摘要已更新"
         reply=reply.rstrip()+"\n【ByMe · "+result+"】"
     if final:reply="【討論結論】"+reply

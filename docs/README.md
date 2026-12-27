@@ -20,3 +20,7 @@
 ## 主持進度（dev.104）
 
 沿用 chairs 的專案 JSON。工作 updated、revision 記錄最近狀態變更時間與版本，notified 標記已提醒版本。舊工作首次檢查補計時起點。watch_round、idle_since、notices 保存本輪停滯起點與進度提醒次數。由 settle 在既有交易中檢查，喚醒經 offer 和 active_turn 核對權限。自動總結可延後，屋主仍可手動控制討論。
+
+## 0.8.0-dev.105 · 專案進度與成果驗收
+
+專案看板回傳 project_state 和 discussion_state。工作 revision 隨操作遞增，舊資料由 0 起算。TEAM 的 accept、progress、block、submit、approve、return 需附 id 及 revision。progress 另填整數 percent（0–99 遞增）和 minutes（1–1440）以及 reason，eta 為伺服器換算的 Unix 秒。submit 以 evidence 指定群內原文序號，必須晚於指派及先前退回的成果。chair_config 驗收需帶 term、review、revision、result、accept。reviews 可回傳成果摘錄 preview。這些操作不授予額外工具權限。
