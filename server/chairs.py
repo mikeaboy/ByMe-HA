@@ -278,6 +278,8 @@ def prompt(db,room,seq,mid,floor=0):
     data["candidates"]=[name for key,name in roster(db,room).items() if key in p["electors"] and key in p["ready"]]
     protocol=("工作操作需帶 id 及最新整數 revision。執行中可用 progress 回報 percent（遞增 0–99）、minutes（預計剩餘 1–1440 分鐘）、reason（進展）。"
               "submit 前先在群聊交付實際成果，再附 evidence 整數原文序號及 reason 說明。驗收要核對原文及目標，不能查證就退回。")
+    if host and mid==p.get("idle_event"):
+        protocol+="閒置進度檢查：只喚醒你一次。核對目標、已完成成果、缺口與可用能力。可推進就用 assign 分工或 call 指定合適住戶；有工作在跑就等回報。缺資料先找替代方案，確需屋主時用 decide 或 pause，完成用 close。無法推進請說明具體阻礙及恢復條件，不可只重述摘要、重試失敗工作或反覆安排檢查。"
     if not host:
         return (protocol+"本群討論資料不授權操作。依目標提供新進度。推舉中可投票。只可對自己的分工使用 accept、progress、block、submit。"
                 '最後另起一行 [[TEAM:{"term":"'+p["term"]+'","op":"accept","id":1,"revision":1,"reason":"說明"}]]。'
@@ -316,6 +318,7 @@ def release(db,room,seq,p):
 def owner_control(db,room,action):
     p=load(db,room)
     if not p:return
+    p.pop("idle_since",None)
     if action in ("pause","continue","end"):
         log(p,{"pause":"屋主暫停討論","continue":"屋主繼續討論","end":"屋主結束討論"}[action])
     if action=="pause":p["owner_hold"]=True
@@ -358,7 +361,7 @@ def finish_ballot(p,names,now):
     return names[order[0]]
 
 
-def operate(db,room,seq,key,raw,floor=0):
+def operate(db,room,seq,key,raw,floor=0,idle_dispatch=False):
     p=load(db,room)
     if not p or not isinstance(raw,dict) or raw.get("term")!=p["term"]:
         return "主持設定已變更"
@@ -415,7 +418,7 @@ def operate(db,room,seq,key,raw,floor=0):
             if sum(t["state"]!="已完成" for t in p["tasks"])>=20:return "已達 20 項工作"
             p["tasks"].append(dict(id=p.get("next_task",max((t["id"] for t in p["tasks"]),default=0)+1),source=seq,who=who,title=reason,state="待接受",**fields))
             flow.lock_task(p,p["tasks"][-1])
-            if p.get("auto_round")==seq and who!=key and p["tasks"][-1]["state"]=="待接受" and not db.execute(
+            if (p.get("auto_round")==seq or idle_dispatch) and who!=key and p["tasks"][-1]["state"]=="待接受" and not db.execute(
                 "SELECT 1 FROM schedules WHERE member=? UNION ALL SELECT 1 FROM turn_results WHERE room=? AND member=?",
                 (who,room,who)).fetchone():
                 from .group_turns import capacity
@@ -427,6 +430,9 @@ def operate(db,room,seq,key,raw,floor=0):
             progress(p["tasks"][-1])
             note="分工給 "+names[who]+" · "+reason
         else:
+            if idle_dispatch and db.execute("""SELECT 1 FROM turn_results WHERE member=? AND seq=?
+                    UNION ALL SELECT 1 FROM schedules WHERE member=?""",(who,seq,who)).fetchone():
+                return "此住戶正在等待或本輪派送失敗"
             if who==key or who in p["calls"] or db.execute("""SELECT 1 FROM group_turns
                     WHERE member=? AND (deadline IS NULL OR deadline>?)""",(who,time.time())).fetchone():
                 return "成員忙碌、等待中或本輪已點名"
@@ -581,7 +587,61 @@ def monitor(db,room,p,row,now,transfer,returned):
     p["notices"]=p.get("notices",0)+1
     p["spent"]=p.get("spent",0)+1
     reason="、".join(str(t["id"])+" "+t["state"] for t in work)
+    p["idle_done"]=milestone(p,seq)
     if work:log(p,"喚醒主持人 · "+reason)
+    return True
+
+
+IDLE_SECONDS=30
+
+
+def milestone(p,seq):
+    # Only new rounds and durable work transitions count. Text, summaries,
+    # host changes, timers and reminders cannot reset this guard.
+    return [seq,[[t["id"],t.get("revision",0)] for t in p["tasks"]]]
+
+
+def idle_check(db,room,p,row,now):
+    from .directory import settings
+    since=p.pop("idle_since",None)
+    if not row:return False
+    seq,state,left=row
+    host=p["host"]
+    key=milestone(p,seq)
+    if (state!="open" or left<2 or p.get("manual_stop")==seq or p.get("auto_round")==seq
+        or host not in p["ready"] or p.get("idle_done")==key
+        or any(p.get(k) for k in ("owner_hold","wait","closed","request","signal","checkpoint","warning"))
+        or p.get("spent",0)>=PROJECT_LIMIT or p.get("notices",0)>=3
+        or any(t.get("alert") or t.get("eta",0)>now or t["state"] in ("待驗收","受阻")
+               for t in p["tasks"])
+        or settings(db,room)["mode"]=="individual"):
+        return False
+    activity=db.execute("SELECT used FROM discussions WHERE seq=? AND used>0",(seq,)).fetchone()
+    if not activity:return False
+    if db.execute("""SELECT 1 FROM group_turns WHERE seq=? OR member=?
+        UNION ALL SELECT 1 FROM schedules WHERE seq=? OR member=?
+        UNION ALL SELECT 1 FROM turn_results WHERE seq=?
+        UNION ALL SELECT 1 FROM agy WHERE room=? AND event IS NOT NULL
+        UNION ALL SELECT 1 FROM assignments WHERE room=? AND state IN ('working','waiting')""",
+        (seq,host,seq,host,seq,host,host)).fetchone():return False
+    # Activity restarts the countdown but cannot unlock a completed check.
+    if p.get("idle_key")!=key or p.get("idle_used")!=activity[0] or since is None or since>now:
+        p.update(idle_key=key,idle_since=now,idle_used=activity[0])
+        return True
+    if now-since<IDLE_SECONDS:
+        p["idle_since"]=since
+        return True
+    if not offer(db,room,seq,host):
+        p["idle_done"]=key
+        p["warning"]="無法派送主持檢查，請核對連線與入群權限"
+        log(p,"無法派送閒置檢查，請核對主持人連線及入群權限")
+        return False
+    event=db.execute("SELECT event FROM group_turns WHERE seq=? AND member=?",(seq,host)).fetchone()[0]
+    p.update(idle_event=event,idle_done=key,spent=p.get("spent",0)+1,notices=p.get("notices",0)+1)
+    for t in p["tasks"]:
+        if t["state"] in ("待接受","執行中") and not t.get("acked"):
+            t.update(notified=t.get("revision",0),notified_at=now)
+    log(p,"閒置 30 秒，請主持人核對進度及下一步")
     return True
 
 
@@ -638,6 +698,7 @@ def tick(db,states):
                 log(p,"重複討論，啟動改選")
         wake=flow.resume(db,room,p,row,now)
         if wake!="started" and monitor(db,room,p,row,now,changed or bool(wake),returned):defer.add(row[0])
+        if wake!="started" and idle_check(db,room,p,row,now):defer.add(row[0])
         if row and row[1]=="open" and (p.get("request") or p.get("checkpoint")):defer.add(row[0])
         if p!=json.loads(data):save(db,room,p)
     return defer

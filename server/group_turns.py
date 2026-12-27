@@ -427,6 +427,16 @@ def describe(db,live,groups):
             label="等待中" if wait else "工作中"
             jobs[k]=label
             note=(note+" · " if note else "")+name+" "+label
+        project=chairs.load(db,room) if state=="open" else None
+        if project and project.get("idle_event") and db.execute("SELECT 1 FROM group_turns WHERE seq=? AND event=?",(seq,project["idle_event"])).fetchone():
+            note="主持人檢查中"
+        elif project and idle and "idle_since" in project:
+            note="等候主持人檢查 · 約 30 秒"
+            idle=False
+        elif project and idle and note=="等待接話" and project.get("idle_done")==chairs.milestone(project,seq):
+            note="已檢查 · 等待新進度"
+        elif project and idle and note=="等待接話" and (project.get("spent",0)>=chairs.PROJECT_LIMIT or project.get("notices",0)>=3):
+            note="主持提醒額度已用完"
         items=plans(db,room,seq)
         if items and state=="open" and not db.execute("SELECT 1 FROM group_turns WHERE seq=? AND wait_for IS NULL AND (deadline IS NULL OR deadline>0)",(seq,)).fetchone():
             note="休眠中 · 等待條件達成"
@@ -540,6 +550,7 @@ def publish(db,key,mid,reply):
     db.execute("DELETE FROM turn_results WHERE room=? AND seq=? AND member=?",(room,seq,key))
     if not old and not final and (follow or late) and capacity(db,seq,cap,used)<=0:
         return False
+    idle_dispatch=(chairs.load(db,room) or {}).get("idle_event")==mid
     raw=None
     result=""
     if "\n[[TEAM:" in reply and reply.rstrip().endswith("]]"):
@@ -552,7 +563,7 @@ def publish(db,key,mid,reply):
             if isinstance(raw,dict) and raw.get("op")=="brief":
                 result="摘要已更新" if updated else "摘要未更新，請核對主持權及版本"
             else:
-                result=chairs.operate(db,room,seq,key,raw,floor=job[3])
+                result=chairs.operate(db,room,seq,key,raw,floor=job[3],idle_dispatch=idle_dispatch)
                 if updated:result+=" · 摘要已更新"
         reply=reply.rstrip()+"\n【ByMe · "+result+"】"
     if final:reply="【討論結論】"+reply
@@ -594,7 +605,7 @@ def publish(db,key,mid,reply):
             chairs.owner_control(db,room,"end")
         db.execute("DELETE FROM round_reentry WHERE seq=?",(seq,))
         db.execute("DELETE FROM group_turns WHERE seq=?",(seq,))
-    elif not late and not flow.observe(db,room,key,seq,reply) and capacity(db,seq,cap,used+1)>0 and mode["mode"]!="individual" and (mode["mode"]=="free" or not follow):
+    elif not idle_dispatch and not late and not flow.observe(db,room,key,seq,reply) and capacity(db,seq,cap,used+1)>0 and mode["mode"]!="individual" and (mode["mode"]=="free" or not follow):
         # A peer already notified can read the latest context. Never wake the sender itself.
         resumed={r[0] for r in db.execute("SELECT member FROM round_reentry WHERE seq=? AND offered>0",(seq,))}
         waiting={r[0] for r in db.execute("SELECT member FROM round_reentry WHERE seq=? AND waiting=1",(seq,))}

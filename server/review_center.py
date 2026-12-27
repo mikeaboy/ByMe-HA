@@ -39,6 +39,9 @@ def advice(p,live,presence):
     if p.get("due") and live.get("idle"):return "等待主持人檢查 · 從專案看板查看時間"
     if live.get("schedules") and not live.get("group_work"):return "等待排程 · 從更多查看時間"
     if live.get("idle"):
+        if live.get("discussion_status")=="已檢查 · 等待新進度":return "主持人已檢查 · 等待新進度"
+        eta=next((t for t in p.get("tasks",[]) if t.get("eta",0)>time.time()),None)
+        if eta:return "等待"+eta["who"]+"回報 · "+eta["title"][:36]
         return live.get("discussion_status","等待接話")+" · 可補充資料或繼續討論"
     return ""
 

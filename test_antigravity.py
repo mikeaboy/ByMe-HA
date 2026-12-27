@@ -1650,6 +1650,86 @@ class ChairTests(unittest.TestCase):
     def quiet(self):
         with self.db:self.db.execute("DELETE FROM group_turns")
 
+    def start_idle(self):
+        self.setup_team()
+        self.quiet()
+        with self.db:
+            self.db.execute("UPDATE discussions SET used=8,cap=1000")
+            self.db.execute("DELETE FROM round_reentry")
+        self.assertFalse(self.watch_tick())
+        self.assertFalse(self.watch_tick(29))
+
+    def test_idle_only_chair_no_echo_after_restart(self):
+        self.start_idle()
+        self.assertIn("等候主持",self.d.snapshot()["live"][self.room]["discussion_status"])
+        with sqlite3.connect(self.path) as db,patch("time.time",return_value=time.time()+31):
+            group_turns.settle(db,{k:"online" for k in self.tokens})
+        self.assertEqual(self.watch_tick(33),[(self.key,)])
+        self.assertIn("主持人檢查中",self.d.snapshot()["live"][self.room]["discussion_status"])
+        self.reconnect()
+        job=self.answer(self.key,"缺樣本，暫時無新進度")
+        self.assertIn("閒置進度檢查",job["text"])
+        for offset in (40,80,600,172800):self.assertFalse(self.watch_tick(offset))
+        self.assertEqual(self.project()["remaining_reminders"],5)
+
+    def test_idle_assign_only_target(self):
+        self.start_idle()
+        self.assertEqual(self.watch_tick(31),[(self.key,)])
+        self.reconnect()
+        self.do(self.key,"assign",member="B")
+        self.assertEqual(self.watch_tick(34),[(self.other,)])
+        self.do(self.other,"accept",id=1)
+        self.quiet()
+        self.assertFalse(self.watch_tick(45))
+        self.assertEqual(self.watch_tick(76),[(self.key,)])
+
+    def test_idle_no_approval_bypass(self):
+        self.start_idle()
+        self.work(self.key,"decide",options=["a","b"],risk="cost")
+        self.assertFalse(self.watch_tick(35))
+        self.assertFalse(self.watch_tick(7200))
+        self.assertEqual(self.project()["remaining_reminders"],6)
+
+    def test_idle_no_retry_or_budget_overrun(self):
+        from server import chairs
+        self.start_idle()
+        with self.db:
+            self.db.execute("INSERT INTO turn_results VALUES(?,?,?,?,?)",
+                (self.room,self.round_id,self.other,"派送失敗",time.time()))
+        self.assertFalse(self.watch_tick(31))
+        self.assertFalse(self.watch_tick(90))
+        with self.db:
+            self.db.execute("DELETE FROM turn_results")
+            p=chairs.load(self.db,self.room)
+            p["notices"]=3
+            chairs.save(self.db,self.room,p)
+        self.assertFalse(self.watch_tick(100))
+        self.assertFalse(self.watch_tick(140))
+
+    def test_idle_restart_countdown_only_for_unchecked_work(self):
+        self.start_idle()
+        with self.db:self.db.execute("UPDATE discussions SET used=used+1")
+        self.assertFalse(self.watch_tick(31))
+        self.assertFalse(self.watch_tick(59))
+        self.assertEqual(self.watch_tick(62),[(self.key,)])
+        self.quiet()
+        with self.db:self.db.execute("UPDATE discussions SET used=used+1")
+        self.assertFalse(self.watch_tick(100))
+        self.assertFalse(self.watch_tick(200))
+
+    def test_idle_precedes_auto_summary(self):
+        self.start_idle()
+        with self.db:self.db.execute("UPDATE round_control SET auto=1")
+        self.assertFalse(self.watch_tick(29))
+        self.assertEqual(self.watch_tick(32),[(self.key,)])
+        self.assertEqual(self.db.execute("SELECT state FROM round_control").fetchone()[0],"open")
+
+    def test_idle_manual_pause_during_countdown(self):
+        self.start_idle()
+        self.action("pause")
+        self.assertFalse(self.watch_tick(50))
+        self.assertFalse(self.watch_tick(500))
+
     def test_idle_without_new_progress_does_not_spend(self):
         self.setup_team()
         self.quiet()
@@ -1674,7 +1754,9 @@ class ChairTests(unittest.TestCase):
         self.do(self.other,"accept",id=1)
         self.quiet()
         self.assertFalse(self.watch_tick())
-        self.assertFalse(self.watch_tick(295))
+        self.assertFalse(self.watch_tick(29))
+        self.assertEqual(self.watch_tick(31),[(self.key,)])
+        self.assertEqual(self.project()["remaining_reminders"],5)
         self.assertEqual(self.watch_tick(301),[(self.key,)])
         self.quiet()
         self.assertFalse(self.watch_tick(620))
