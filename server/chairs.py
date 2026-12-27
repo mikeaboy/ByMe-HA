@@ -106,7 +106,7 @@ def configure(db,room,body,states):
         task["state"]="已完成" if body.get("accept") is True else "執行中"
         p["brief_dirty"]=True
         flow.assess(p,task,body["accept"])
-        if not body["accept"] and p.get("autonomous"):task["dispatch"]=True
+        if not body["accept"]:schedule_report(p,task)
         if not body["accept"]:task["report"]=body.get("feedback","") or "屋主退回，請修改後重新提交"
         flow.signal(p,"屋主已驗收，請推進下一步" if body["accept"] else "屋主已退回，請核對修改要求")
         log(p,"屋主驗收工作 "+str(task["id"])+" · "+task["state"])
@@ -301,6 +301,7 @@ def prompt(db,room,seq,mid,floor=0):
     data["candidates"]=[name for key,name in roster(db,room).items() if key in p["electors"] and key in p["ready"]]
     protocol=("工作操作需帶 id 及最新整數 revision。解除受阻時用 accept 附 evidence 本群新依據序號。執行中可用 progress 回報 percent（遞增 0–99）、minutes（預計剩餘 1–1440 分鐘）、reason（進展）。"
               "若有 list_project_work 與 report_project_work，接單後可查自己工作並獨立交件，不必等待新事件。一般 submit 前先在群聊交付實際成果，再附 evidence 整數原文序號及 reason 說明。驗收要核對原文及目標，不能查證就退回。")
+    if p.get("autonomous"):protocol+="自主模式 accept 與 progress 的 minutes 為下次任務喚醒時間，5–1440 分鐘，預設 15。無新交付最多喚醒三次。"
     if host and mid==p.get("idle_event"):
         protocol+="閒置進度檢查：只喚醒你一次。核對目標、已完成成果、缺口與可用能力。可推進就用 assign 分工或 call 指定合適住戶；有工作在跑就等回報。缺資料先找替代方案，確需屋主時用 decide 或 pause，完成用 close。無法推進請說明具體阻礙及恢復條件，不可只重述摘要、重試失敗工作或反覆安排檢查。"
     if not host:
@@ -479,9 +480,12 @@ def operate(db,room,seq,key,raw,floor=0,idle_dispatch=False,independent=False):
         allowed={"accept":["待接受","受阻"],"block":["待接受","執行中"],"submit":["執行中"],
                  "progress":["執行中"],"approve":["待驗收"],"return":["待驗收"]}
         if task["state"] not in allowed[op]:return "工作狀態已變更"
+        if op in ("accept","progress") and p.get("autonomous"):
+            minutes=raw.get("minutes",15)
+            if type(minutes) is not int or not 5<=minutes<=1440:return "自主回報時間須為 5–1440 分鐘"
         if op=="progress":
             percent=raw.get("percent")
-            eta=raw.get("minutes")
+            eta=raw.get("minutes",15)
             if type(percent) is not int or not task.get("percent",-1)<percent<100:
                 return "進度需比上次高，0–99，完成請提交成果"
             if type(eta) is not int or not 1<=eta<=1440:return "預計剩餘時間須為 1–1440 分鐘"
@@ -494,6 +498,7 @@ def operate(db,room,seq,key,raw,floor=0,idle_dispatch=False,independent=False):
             task.pop("origin",None)
             credited=flow.evidence_credit(db,room,p,n,"收到新成果")
             if not credited:return "成果重複，請提供新版本"
+            task.pop("wake_count",None)
             task.update(result=reason,evidence=n)
             if independent:task.update(origin=n,author=names[key])
         elif op=="approve" and not evidence_exists(db,room,task,floor):
@@ -516,8 +521,11 @@ def operate(db,room,seq,key,raw,floor=0,idle_dispatch=False,independent=False):
                 task["blocked_after"]=db.execute("SELECT coalesce(max(seq),0) FROM messages WHERE room=?",(room,)).fetchone()[0]
         task["state"]={"accept":"執行中","progress":"執行中","block":"受阻","submit":"待驗收","approve":"已完成","return":"執行中"}[op]
         progress(task)
-        if op in ("accept","return") and p.get("autonomous"):task["dispatch"]=True
-        else:task.pop("dispatch",None)
+        if op in ("accept","return","progress"):
+            schedule_report(p,task,raw.get("minutes",15) if op!="return" else 15)
+        else:
+            task.pop("dispatch",None)
+            task.pop("wake_event",None)
         if op in ("submit","block") and key!=p["host"]:
             flow.signal(p,"有工作待驗收或需要協助")
             p.pop("checkpoint",None)
@@ -554,6 +562,17 @@ def offer(db,room,seq,key):
     return True
 
 
+def schedule_report(p,task,minutes=15):
+    task.pop("dispatch",None)
+    task.pop("wake_event",None)
+    if not p.get("autonomous"):return
+    if task.get("wake_count",0)>=3:
+        task.pop("eta",None)
+        escalate(p,task,"已喚醒三次仍未交付，停止排程，請確認工作")
+        return
+    task["eta"]=task["dispatch"]=time.time()+minutes*60
+
+
 def progress(task):
     for k in ("notified","notified_at","unavailable","alert","acked"):
         task.pop(k,None)
@@ -584,6 +603,9 @@ def monitor(db,room,p,row,now,transfer,returned):
     blocked=(p.get("request") and not p["request"].get("blocks")) or p.get("owner_hold") or p.get("wait") or state=="paused"
     for t in pending:
         t.setdefault("updated",now)
+        if t.get("wake_event") and t.get("eta",0)<=now and not blocked:
+            t.pop("wake_event")
+            escalate(p,t,"任務喚醒後 30 分鐘未收到回報，未自動重送")
         if t["state"]=="等前置" or t["id"] in p.get("rework",[]) or t["id"] in p.get("request",{}).get("blocks",[]):continue
         if blocked or t.get("acked") or t.get("alert"):continue
         member=t["who"]
@@ -594,7 +616,7 @@ def monitor(db,room,p,row,now,transfer,returned):
                 escalate(p,t,"提醒後五分鐘仍未更新，請確認是否仍在執行")
             continue
         if t["state"] in ("待接受","執行中"):
-            due=max(t["updated"]+300,t.get("eta",0))
+            due=flow.followup_due(t,now)
             if scheduled.get(member) and now<scheduled[member]:continue
             if now<due and not (active and member in returned and t["state"]=="待接受"):continue
         if not active and p.get("autonomous") and state in ("open","done") and p.get("manual_stop")!=seq:continue

@@ -29,20 +29,84 @@ def active(db,key,channel):
             yield item,room,p,task,row,floor
 
 
-def claim(db,key,card):
-    # Most polls have no independent work. Avoid decoding project history on idle ticks.
-    if not db.execute("""SELECT 1 FROM chairs WHERE instr(data,?)>0 AND instr(data,'"dispatch"')>0 LIMIT 1""",(key,)).fetchone():return {}
-    for item,room,p,t,row,_ in active(db,key,"cli"):
-        if not p.get("autonomous") or not t.get("dispatch") or p.get("owner_hold") or row[1] not in ("open","done"):continue
-        if p.get("request") or (p.get("wait") or {}).get("until")=="owner" or db.execute("SELECT 1 FROM schedules WHERE member=?",(key,)).fetchone():continue
+def eligible(db,key,p,row):
+    if not p.get("autonomous") or p.get("owner_hold") or row[1] not in ("open","done"):return False
+    if p.get("request") or (p.get("wait") or {}).get("until")=="owner":return False
+    return not db.execute("SELECT 1 FROM schedules WHERE member=?",(key,)).fetchone()
+
+
+def pending(db,key):
+    return db.execute("""SELECT 1 FROM chairs WHERE instr(data,?)>0 AND instr(data,'"dispatch"')>0 LIMIT 1""",(key,)).fetchone()
+
+
+def reserve(db,key,channel):
+    """Consume before external I/O. An ambiguous delivery is never replayed."""
+    now=time.time()
+    for item,room,p,t,row,_ in active(db,key,channel):
+        due=t.get("dispatch")
+        if not due or not eligible(db,key,p,row):continue
+        if due is True:due=t.get("updated",0)+900
+        if due>now or t.get("wake_count",0)>=3:continue
+        times=[at for at in p.get("task_wakes",[]) if at>now-86400]
+        if len(times)>=60 or sum(at>now-3600 for at in times)>=12:continue
+        p["task_wakes"]=times+[now]
         t.pop("dispatch")
+        t["wake_count"]=t.get("wake_count",0)+1
+        t["wake_event"]=secrets.token_hex(16)
+        t["eta"]=now+1800
+        item.update(percent=t.get("percent",-1),wake=t["wake_count"])
+        chairs.log(p,"任務喚醒 · 工作 "+str(t["id"])+" · "+str(t["wake_count"])+"/3")
         chairs.save(db,room,p)
-        now=time.time()
-        mid=item.pop("handle")
-        db.execute("""UPDATE agy SET event=?,target=?,seq=?,deadline=?,status='處理中',changed=? WHERE room=?""",
-                   (mid,room,row[0],now+1800,now,key))
-        return dict(id=mid,kind="project",card=card,text=json.dumps(item,ensure_ascii=False),work_seconds=1800)
-    return {}
+        return item,room,row[0],t["wake_event"]
+
+
+def claim(db,key,card):
+    if not pending(db,key):return {}
+    job=reserve(db,key,"cli")
+    if not job:return {}
+    item,room,seq,_=job
+    now=time.time()
+    mid=item.pop("handle")
+    db.execute("""UPDATE agy SET event=?,target=?,seq=?,deadline=?,status='處理中',changed=? WHERE room=?""",
+               (mid,room,seq,now+1800,now,key))
+    return dict(id=mid,kind="project",card=card,text=json.dumps(item,ensure_ascii=False),work_seconds=1800)
+
+
+def read_event(db,key,mid,handle):
+    for item,_,p,t,row,_ in active(db,key,"mcp"):
+        if (item["handle"]==handle and t.get("wake_event")==mid and t.get("eta",0)>time.time()
+                and eligible(db,key,p,row)):
+            return dict(item,percent=t.get("percent",-1),wake=t["wake_count"])
+
+
+def failed(db,key,channel,handle):
+    for item,room,p,t,_,_ in active(db,key,channel):
+        if item["handle"]==handle and t.pop("wake_event",None):
+            t.pop("eta",None)
+            chairs.escalate(p,t,"任務喚醒或執行失敗，未自動重送")
+            chairs.save(db,room,p)
+            break
+
+
+def deliver(store,key,link):
+    from . import mcp
+    import sqlite3
+    from contextlib import closing
+    with closing(sqlite3.connect(store)) as db,db:
+        if not pending(db,key):return False
+        db.execute("BEGIN IMMEDIATE")
+        job=reserve(db,key,"mcp")
+    if not job:return False
+    item,_,_,mid=job
+    try:
+        result=mcp.send(link.path,item["handle"],link.transport,"project",link.archive,mid)
+        if result=="事件已送達":return True
+    except (OSError,ValueError,sqlite3.Error):
+        pass
+    with closing(sqlite3.connect(store)) as db,db:
+        db.execute("BEGIN IMMEDIATE")
+        failed(db,key,"mcp",item["handle"])
+    return False
 
 
 def report(db,key,channel,args):
@@ -62,7 +126,7 @@ def report(db,key,channel,args):
             db.execute("INSERT INTO project_authors VALUES(?,?)",(n,key))
             raw.update(evidence=n,reason="已交付工作 "+str(t["id"]))
         elif op=="progress":
-            raw.update(percent=args.get("percent"),minutes=args.get("minutes"))
+            raw.update(percent=args.get("percent"),minutes=args.get("minutes",15))
         result=chairs.operate(db,room,row[0],key,raw,floor,independent=True)
         ok=result.startswith("已執行")
         if not ok:db.execute("ROLLBACK TO task_delivery")

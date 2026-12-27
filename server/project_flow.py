@@ -341,6 +341,11 @@ def propose(db,room,p,seq,op,raw,reason):
     return "已送交屋主"+p["request"]["kind"]
 
 
+def followup_due(t,now):
+    # Give a due task priority over a simultaneous chair reminder.
+    return max(t.setdefault("updated",now)+300,t.get("eta",0)+(30 if t.get("dispatch") else 0))
+
+
 def resume(db,room,p,row,now):
     """Open a strictly bounded project round only on a new durable event."""
     from . import chairs
@@ -368,7 +373,7 @@ def resume(db,room,p,row,now):
         overdue=[t for t in p["tasks"] if t["state"] in ("待接受","執行中")
                  and not t.get("acked") and t["id"] not in p.get("rework",[])
                  and t.get("notified")!=t.get("revision",0)
-                 and now>=max(t.setdefault("updated",now)+300,t.get("eta",0))]
+                 and now>=followup_due(t,now)]
         if overdue:
             reason="工作 "+ "、".join(str(t["id"]) for t in overdue)+" 已到追蹤時間，請確認進度，勿重複派工"
         else:

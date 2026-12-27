@@ -221,6 +221,7 @@ class Subscriptions:
 
     def pump(self,room,link):
         relay=Relay(self.store,link.path,room,link.transport,link.archive)
+        next_project=0
         while not self.stop.wait(.5):
             if room not in self.directory.rooms and room in self.pending and self.pending[room]<=time.time():
                 with self.directory.lock:
@@ -241,6 +242,10 @@ class Subscriptions:
                             if room in self.directory.rooms:
                                 self.pending.pop(room,None)
                                 relay.tick(min_seq=floor)
+                                if time.monotonic()>=next_project:
+                                    from . import project_reports
+                                    next_project=time.monotonic()+3
+                                    project_reports.deliver(self.store,room,link)
                             elif room in self.pending:onboarding.deliver(self,room,link)
                             else:return
                 except (OSError,ValueError,sqlite3.Error):

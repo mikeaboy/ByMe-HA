@@ -1,6 +1,6 @@
 import test_antigravity as fixtures
 import unittest
-from server import mcp, chairs, project_flow as f, agy
+from server import project_reports, mcp, chairs, project_flow as f, agy
 from dataclasses import replace
 from unittest.mock import patch
 import time, json
@@ -10,11 +10,12 @@ def run(provider, delay, mode='normal'):
     t.setUp()
     try:
         events = []
+        failing=False
         if provider == 'mcp':
 
             def transport(url, body, headers):
                 events.append(json.loads(body)['data']['id'])
-                return (202, b'')
+                return (503 if mode=="failure" and failing else 202, b"")
             with patch('threading.Thread.start'):
                 t.d.change(dict(op='setup_subscription', room=t.other))
             link = t.links.links[t.other]
@@ -92,11 +93,78 @@ def run(provider, delay, mode='normal'):
 
             def send(**data):
                 return t.post(t.tokens[t.other], 'project_report', **data)
-            job = t.post(t.tokens[t.other], project_reports=True)
-            t.assertEqual(job['kind'], 'project')
-            handle = job['id']
-            t.assertFalse(t.post(t.tokens[t.key], 'project_report', handle=handle, action='submit', note='不應該被接受的成果')['ok'])
-        t.assertEqual(items()[0]['handle'], handle)
+        def wake():
+            if provider=="mcp":
+                return project_reports.deliver(t.path,t.other,t.links.links[t.other])
+            return t.post(t.tokens[t.other],project_reports=True)
+        start=time.time()
+        with patch("time.time",return_value=start+899):
+            t.assertFalse(wake())
+        if mode=="hold":t.action("pause")
+        if mode=="restart":
+            import sqlite3
+            t.db.close()
+            t.db=sqlite3.connect(t.path)
+            t.addCleanup(t.db.close)
+        failing=True
+        with patch("time.time",return_value=start+901):
+            if provider=="mcp" and mode=="normal":
+                with patch.object(t.links.stop,"wait",side_effect=[False,True]):
+                    t.links.pump(t.other,t.links.links[t.other])
+                job=bool(events)
+            elif mode=="race":
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(4) as pool:
+                    results=list(pool.map(lambda _:wake(),range(4)))
+                t.assertEqual(sum(map(bool,results)),1)
+                job=next(filter(bool,results))
+            else:job=wake()
+            if mode=="hold":
+                t.assertFalse(job)
+                return
+            if mode=="failure":
+                if provider=="mcp":
+                    t.assertFalse(job)
+                    t.assertEqual(len(events),1)
+                else:
+                    t.post(t.tokens[t.other],"fail",id=job["id"],reason="timeout")
+                t.assertFalse(wake())
+                t.assertTrue(chairs.load(t.db,t.room)["tasks"][0]["alert"])
+                return
+            t.assertTrue(job)
+            t.assertFalse(wake())
+            if provider=="mcp":
+                event=events.pop()
+                payload=rpc("read_message",id=event)
+                t.assertIn(handle,str(payload))
+                t.assertFalse(reply(event,"不能當私訊回覆"))
+            else:
+                t.assertEqual(job["kind"],"project")
+                handle=job["id"]
+                t.assertFalse(t.post(t.tokens[t.key],"project_report",handle=handle,action="submit",note="別人的任務不能交件")["ok"])
+            t.assertEqual(items()[0]["handle"],handle)
+        if mode=="silent":
+            t.watch_tick(2800)
+            t.assertTrue(chairs.load(t.db,t.room)["tasks"][0]["alert"])
+            with patch("time.time",return_value=start+7200):
+                t.assertFalse(wake())
+            return
+        if mode=="loop":
+            t.assertFalse(send(handle=handle,action="progress",percent=1,minutes=4,note="過早")["ok"])
+            t.assertFalse(send(handle=handle,action="progress",percent=1,minutes=1441,note="超出上限")["ok"])
+            for i in range(3):
+                with patch("time.time",return_value=start+902+301*i):
+                    if i:
+                        t.assertTrue(wake())
+                        handle=items()[0]["handle"]
+                    t.assertTrue(send(handle=handle,action="progress",percent=10+i,minutes=5,note="僅更新進度")["ok"])
+                    t.assertFalse(wake())
+            with patch("time.time",return_value=start+7200):
+                t.assertFalse(wake())
+                task=chairs.load(t.db,t.room)["tasks"][0]
+                t.assertEqual(task["wake_count"],3)
+                t.assertTrue(task["alert"])
+            return
         if mode == 'revoked':
             with t.db:
                 t.db.execute('INSERT OR REPLACE INTO join_points(room,member,floor) VALUES(?,?,?)', (t.room, t.other, t.round_id))
@@ -153,6 +221,6 @@ class ProjectReports(unittest.TestCase):
 
     def test_channels(self):
         for provider in ('agy', 'codex', 'claude', 'mcp'):
-            for mode in ('normal', 'progress', 'full', 'revoked', 'pause', 'end', 'invalid'):
+            for mode in ('normal', 'progress', 'full', 'revoked', 'pause', 'end', 'invalid', 'hold', 'loop', 'failure', 'race', 'restart', 'silent'):
                 with self.subTest(provider=provider, mode=mode):
                     run(provider, 2100, mode)

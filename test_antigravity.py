@@ -2242,7 +2242,7 @@ class ChairTests(unittest.TestCase):
         self.watch_tick(32)
         self.reconnect()
         self.do(self.key,"assign",member="B")
-        self.do(self.other,"accept",id=1)
+        self.do(self.other,"accept",id=1,minutes=5)
         self.answer(self.key,"等你回報短片成果")
         self.reconnect()
         self.assertEqual(self.db.execute("SELECT used,cap FROM discussions").fetchone(),(3,3))

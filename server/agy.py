@@ -210,6 +210,8 @@ def exchange(store,secret,body,member_presence=None):
             if not mid or mid!=body.get("id") or now>=row["deadline"]:return {"ok":False}
             if mid.startswith("work-"):
                 if op!="fail":return {"ok":False}
+                from . import project_reports
+                project_reports.failed(db,key,"cli",mid)
                 finish(db,key,"工作中斷",now)
                 return {"ok":True}
             if mid.startswith("wake-"):
