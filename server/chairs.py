@@ -9,6 +9,9 @@ from collections import Counter
 
 def install(db):
     db.execute("CREATE TABLE IF NOT EXISTS chairs(room TEXT PRIMARY KEY,data TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS project_authors(seq INTEGER PRIMARY KEY,member TEXT NOT NULL)")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS project_author_cleanup AFTER DELETE ON messages
+                  BEGIN DELETE FROM project_authors WHERE seq=old.seq; END""")
     memory.install(db)
 
 
@@ -103,6 +106,7 @@ def configure(db,room,body,states):
         task["state"]="已完成" if body.get("accept") is True else "執行中"
         p["brief_dirty"]=True
         flow.assess(p,task,body["accept"])
+        if not body["accept"] and p.get("autonomous"):task["dispatch"]=True
         if not body["accept"]:task["report"]=body.get("feedback","") or "屋主退回，請修改後重新提交"
         flow.signal(p,"屋主已驗收，請推進下一步" if body["accept"] else "屋主已退回，請核對修改要求")
         log(p,"屋主驗收工作 "+str(task["id"])+" · "+task["state"])
@@ -115,6 +119,7 @@ def configure(db,room,body,states):
     if p and goal.strip()!=p["goal"]:
         p.pop("rework",None)
         for k in ("request","signal","checkpoint","warning"):p.pop(k,None)
+        for task in p["tasks"]:task.pop("dispatch",None)
         p.update(budget=0,autonomous=False)
         p.pop("brief",None)
         p.update(dry=0,cool_until=0)
@@ -156,6 +161,14 @@ def evidence_exists(db,room,task,floor=0):
     return (type(n) is int and max(task.get("source",0),task.get("after",0),floor)<n<2**63 and
             bool(db.execute("SELECT 1 FROM messages JOIN group_posts USING(seq) WHERE room=? AND seq=?",
                             (room,n)).fetchone()))
+
+
+def valid_delivery(db,n,key,task):
+    row=db.execute("""SELECT member,speaker,body FROM messages JOIN group_posts USING(seq)
+                      JOIN project_authors USING(seq) WHERE seq=?""",(n,)).fetchone()
+    if not row or row[0]!=key:return False
+    content=row[2].removeprefix(row[1]+"：").strip()
+    return "【ByMe ·" not in content and "[[" not in content and flow.substantive(content,task)
 
 
 def check_version(task,raw):
@@ -248,7 +261,17 @@ def prompt(db,room,seq,mid,floor=0):
     data=snapshot(db,room,p)
     data.pop("alerts",None)
     for field in ("wait_source","wait_name","due","warning"):data.pop(field,None)
-    for t in data["tasks"]:t.pop("previous",None)
+    preview_budget=4500
+    for t in data["tasks"]:
+        t.pop("previous",None)
+        if host and t["state"]=="待驗收" and t.get("evidence",0)>floor:
+            proof=db.execute("SELECT body FROM messages JOIN group_posts USING(seq) WHERE seq=? AND room=?",(t["evidence"],room)).fetchone()
+            if proof:
+                body=proof[0].split("\x1e",1)[0]
+                t["deliverable"]=body[:preview_budget]
+                preview_budget-=len(t["deliverable"])
+                if len(body)>len(t["deliverable"]):t["incomplete"]="原文過長，核對完整成果前勿通過"
+            else:t["incomplete"]="原文已刪除，勿通過"
     data.pop("request",None)
     data["records"]=memory.facts(p,host)
     if host:
@@ -277,7 +300,7 @@ def prompt(db,room,seq,mid,floor=0):
     data["voted"]=row[0] in p["votes"]
     data["candidates"]=[name for key,name in roster(db,room).items() if key in p["electors"] and key in p["ready"]]
     protocol=("工作操作需帶 id 及最新整數 revision。解除受阻時用 accept 附 evidence 本群新依據序號。執行中可用 progress 回報 percent（遞增 0–99）、minutes（預計剩餘 1–1440 分鐘）、reason（進展）。"
-              "submit 前先在群聊交付實際成果，再附 evidence 整數原文序號及 reason 說明。驗收要核對原文及目標，不能查證就退回。")
+              "若有 list_project_work 與 report_project_work，接單後可查自己工作並獨立交件，不必等待新事件。一般 submit 前先在群聊交付實際成果，再附 evidence 整數原文序號及 reason 說明。驗收要核對原文及目標，不能查證就退回。")
     if host and mid==p.get("idle_event"):
         protocol+="閒置進度檢查：只喚醒你一次。核對目標、已完成成果、缺口與可用能力。可推進就用 assign 分工或 call 指定合適住戶；有工作在跑就等回報。缺資料先找替代方案，確需屋主時用 decide 或 pause，完成用 close。無法推進請說明具體阻礙及恢復條件，不可只重述摘要、重試失敗工作或反覆安排檢查。"
     if not host:
@@ -330,7 +353,10 @@ def owner_control(db,room,action):
         log(p,"屋主已介入討論")
     if action=="message":
         p.pop("signal",None)
-        p.pop("manual_stop",None)
+        if p.pop("manual_stop",None) is not None:
+            for task in p["tasks"]:
+                task.pop("dispatch",None)
+                task["assignment"]=secrets.token_hex(12)
         p.pop("continued_epoch",None)
         p["calls"]=[]
         p.pop("auto_round",None)
@@ -362,13 +388,14 @@ def finish_ballot(p,names,now):
     return names[order[0]]
 
 
-def operate(db,room,seq,key,raw,floor=0,idle_dispatch=False):
+def operate(db,room,seq,key,raw,floor=0,idle_dispatch=False,independent=False):
     p=load(db,room)
     if not p or not isinstance(raw,dict) or raw.get("term")!=p["term"]:
         return "主持設定已變更"
     info=db.execute("""SELECT state,cap-used FROM round_control JOIN discussions USING(room,seq)
                         WHERE room=? AND seq=?""",(room,seq)).fetchone()
-    if not info or info[0] not in ("open","paused"):return "本輪已結束"
+    if independent and raw.get("op") not in ("progress","submit","block"):return "只允許回報"
+    if not info or (info[0] not in ("open","paused") and not (independent and info[0]=="done")):return "本輪已結束"
     names=roster(db,room)
     matches=[k for k,n in names.items() if n==raw.get("member")]
     if len(matches)>1:return "姓名重複，請先由屋主確認"
@@ -376,7 +403,7 @@ def operate(db,room,seq,key,raw,floor=0,idle_dispatch=False):
     op=raw.get("op")
     reason=raw.get("reason")
     if not isinstance(reason,str) or not reason.isprintable() or not reason.strip() or len(reason)>240:return "需要 1–240 字理由"
-    if p.get("closed") or p.get("owner_hold"):return "專案已封存或屋主暫停"
+    if p.get("closed") or (p.get("owner_hold") and not independent):return "專案已封存或屋主暫停"
     if p.get("request",{}).get("kind")=="結案":return "等待屋主確認結案"
     if raw.get("id") in p.get("rework",[]):return "請主持人依屋主意見重新提案"
     if p.get("request") and raw.get("id") in p["request"].get("blocks",[]):return "此工作等待屋主決定"
@@ -418,6 +445,7 @@ def operate(db,room,seq,key,raw,floor=0,idle_dispatch=False):
                 return "相同工作已指派，請先核對原工作"
             if sum(t["state"]!="已完成" for t in p["tasks"])>=20:return "已達 20 項工作"
             p["tasks"].append(dict(id=p.get("next_task",max((t["id"] for t in p["tasks"]),default=0)+1),source=seq,who=who,title=reason,state="待接受",**fields))
+            p["tasks"][-1]["assignment"]=secrets.token_hex(12)
             flow.lock_task(p,p["tasks"][-1])
             if (p.get("auto_round")==seq or idle_dispatch) and who!=key and p["tasks"][-1]["state"]=="待接受" and not db.execute(
                 "SELECT 1 FROM schedules WHERE member=? UNION ALL SELECT 1 FROM turn_results WHERE room=? AND member=?",
@@ -461,15 +489,20 @@ def operate(db,room,seq,key,raw,floor=0,idle_dispatch=False):
         elif op=="submit":
             n=raw.get("evidence")
             if not evidence_exists(db,room,dict(task,evidence=n),floor):return "請先在本群提供成果，再附上可核對的原文序號"
+            if not valid_delivery(db,n,key,task):
+                return "請提供本人交付的實際成果原文，不可引用接單或狀態"
             task.pop("origin",None)
-            flow.evidence_credit(db,room,p,n,"收到新成果")
+            credited=flow.evidence_credit(db,room,p,n,"收到新成果")
+            if not credited:return "成果重複，請提供新版本"
             task.update(result=reason,evidence=n)
+            if independent:task.update(origin=n,author=names[key])
         elif op=="approve" and not evidence_exists(db,room,task,floor):
             return "無法核對成果，請退回補件或交由屋主處理"
         elif op in ("return","accept"):
             if op=="accept" and task["state"]=="受阻" and "evidence" in raw:
                 n=raw["evidence"]
                 if not evidence_exists(db,room,dict(task,evidence=n),max(floor,task.get("blocked_after",0))):return "請附受阻後的新依據"
+                if not valid_delivery(db,n,key,task):return "請提供本人交付的新依據"
                 flow.evidence_credit(db,room,p,n,"解除阻礙並附新依據")
             if op=="return":flow.delivery(task)
             reset_delivery(task)
@@ -483,6 +516,8 @@ def operate(db,room,seq,key,raw,floor=0,idle_dispatch=False):
                 task["blocked_after"]=db.execute("SELECT coalesce(max(seq),0) FROM messages WHERE room=?",(room,)).fetchone()[0]
         task["state"]={"accept":"執行中","progress":"執行中","block":"受阻","submit":"待驗收","approve":"已完成","return":"執行中"}[op]
         progress(task)
+        if op in ("accept","return") and p.get("autonomous"):task["dispatch"]=True
+        else:task.pop("dispatch",None)
         if op in ("submit","block") and key!=p["host"]:
             flow.signal(p,"有工作待驗收或需要協助")
             p.pop("checkpoint",None)

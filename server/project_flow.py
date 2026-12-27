@@ -37,6 +37,14 @@ def earned(p,why):
         if t.get("alert",{}).get("code")=="limit":t.pop("alert")
 
 
+def substantive(content,task):
+    import re
+    if "\x1e" in content:return True
+    value="".join(c for c in content.casefold() if c.isalnum())
+    if len(value)<6 or content in (task["title"],task.get("report")):return False
+    return not re.fullmatch(r"(?:收到|好的|已經|已|我|正在|會|接單|接受|處理|執行|進行|完成|工作|任務|進度|回報|中|稍後|提交|交付|製作|請稍等|請驗收|ok|done|working|[0-9])+",value)
+
+
 def evidence_credit(db,room,p,n,why):
     import hashlib
     row=db.execute("SELECT body FROM messages WHERE seq=? AND room=?",(n,room)).fetchone()
@@ -49,6 +57,7 @@ def evidence_credit(db,room,p,n,why):
     if not (attachment or text.strip()) or token in p.get("credited",[]):return
     p["credited"]=(p.get("credited",[])+[token])[-256:]
     earned(p,why)
+    return True
 
 
 def line(value,n=160):
@@ -219,6 +228,7 @@ def owner(db,room,p,body):
         auto=body.get("autonomous",False)
         if type(auto) is not bool or (auto and limit):raise ValueError("請選擇一種延續模式")
         if p.get("autonomous") and not auto:
+            for task in p["tasks"]:task.pop("dispatch",None)
             p.pop("end_seq",None)
             if p.get("signal","").startswith("本輪結束，請核對"):p.pop("signal")
         p.update(autonomous=auto,budget=limit)

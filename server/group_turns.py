@@ -580,6 +580,7 @@ def publish(db,key,mid,reply):
         db.execute("""INSERT INTO chat_replies SELECT ?,? WHERE EXISTS(
                       SELECT 1 FROM chat_replies WHERE seq=?)""",(row.lastrowid,seq,seq))
     db.execute("INSERT INTO group_posts VALUES(?,?)",(row.lastrowid,actor))
+    db.execute("INSERT INTO project_authors VALUES(?,?)",(row.lastrowid,key))
     if isinstance(raw,dict) and result.startswith("已執行"):
         p=chairs.load(db,room)
         if p and raw.get("op") in ("decide","close","pause","submit"):

@@ -166,7 +166,7 @@ def exchange(store,secret,body,member_presence=None):
                           status='待命',changed=? WHERE room=?""",
                        (digest(token),floor,floor,now,now+30*86400,now,key))
             return dict(token=token,groups=bool(row["groups_enabled"]))
-        if op not in ("claim","beat","reply","fail","stop","history","manage_wait"):raise ValueError()
+        if op not in ("claim","beat","reply","fail","stop","history","manage_wait","project_report","project_list"):raise ValueError()
         if op=="stop":
             reason=body.get("reason")
             reason=reason if isinstance(reason,str) and reason in STOPS else None
@@ -184,6 +184,17 @@ def exchange(store,secret,body,member_presence=None):
                 db.execute("UPDATE cli_progress SET phase=? WHERE room=?",(phase,key))
             return {"ok":True}
         from . import group_turns as turns
+        if op=="project_list":
+            from . import project_reports
+            return dict(items=[v[0] for v in project_reports.active(db,key,"cli")])
+        if op=="project_report":
+            from . import project_reports
+            handle=body.get("handle")
+            if not isinstance(handle,str) or not handle.startswith("work-"):return {"ok":False}
+            result=project_reports.report(db,key,"cli",body)
+            if handle==row["event"]:finish(db,key,"已回覆" if result["ok"] else "回報未接受",now)
+            if result["ok"]:db.execute("UPDATE cli_progress SET replied=? WHERE room=?",(now,key))
+            return result
         if op=="manage_wait":
             action=body.get("action")
             mid=body.get("id","")
@@ -197,6 +208,10 @@ def exchange(store,secret,body,member_presence=None):
         if op in ("reply","fail"):
             mid=row["event"]
             if not mid or mid!=body.get("id") or now>=row["deadline"]:return {"ok":False}
+            if mid.startswith("work-"):
+                if op!="fail":return {"ok":False}
+                finish(db,key,"工作中斷",now)
+                return {"ok":True}
             if mid.startswith("wake-"):
                 ok=op=="reply" and reminders.deliver(db,row,media.text_only(body.get("text"),5000))
                 turns.journal(db,key,"個人提醒已送達" if ok else "個人提醒未送達")
@@ -277,7 +292,11 @@ def exchange(store,secret,body,member_presence=None):
                               AND NOT EXISTS(SELECT 1 FROM round_control c WHERE c.room=group_turns.room AND c.state='paused')
                               AND event NOT IN (SELECT event FROM agy WHERE event IS NOT NULL)
                               ORDER BY n LIMIT 1""",(key,now)).fetchone()
-            if not job:return {}
+            if not job:
+                if body.get("project_reports") is True:
+                    from . import project_reports
+                    return project_reports.claim(db,key,card)
+                return {}
             target,seq,mid=job
             active=turns.active_turn(db,key,mid)
             if not active or key not in turns.members(db,target):

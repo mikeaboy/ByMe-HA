@@ -1229,7 +1229,7 @@ class ChairTests(unittest.TestCase):
     def do(self,key,op,**kw):
         if "id" in kw:
             kw.setdefault("revision",next(t["revision"] for t in self.project()["tasks"] if t["id"]==kw["id"]))
-        if op=="submit":kw.setdefault("evidence",self.proof())
+        if op=="submit":kw.setdefault("evidence",self.proof(key))
         body=dict(op=op,term=self.term,reason="進度",**kw)
         job=self.answer(key,"處理進度\n[[TEAM:"+json.dumps(body,ensure_ascii=False)+"]]")
         self.assertIn("完成短片",job["text"])
@@ -1805,11 +1805,12 @@ class ChairTests(unittest.TestCase):
         self.assertEqual(self.watch_tick(),[(self.other,)])
         self.assertEqual(self.watch_tick(400),[(self.other,)])
 
-    def proof(self):
+    def proof(self,key=None,text="可核對的成果"):
         with self.db:
-            n=self.db.execute("INSERT INTO messages(room,id,body) VALUES(?,?,'可核對的成果')",
-                              (self.room,"reply:group:"+str(time.time_ns()))).lastrowid
-            self.db.execute("INSERT INTO group_posts VALUES(?,?)",(n,"B"))
+            n=self.db.execute("INSERT INTO messages(room,id,body) VALUES(?,?,?)",
+                              (self.room,"reply:group:"+str(time.time_ns()),text)).lastrowid
+            self.db.execute("INSERT INTO group_posts VALUES(?,?)",(n,"A" if key==self.key else "B"))
+            self.db.execute("INSERT INTO project_authors VALUES(?,?)",(n,key or self.other))
         return n
 
     def work(self,key,op,**data):
@@ -1850,7 +1851,7 @@ class ChairTests(unittest.TestCase):
         with self.db:self.db.execute("DELETE FROM messages WHERE seq=?",(n,))
         self.assertIn("核對",self.work(self.key,"approve",id=1,revision=3))
         self.assertIn("已執行",self.work(self.key,"return",id=1,revision=3))
-        self.assertIn("已執行",self.work(self.other,"submit",id=1,revision=4,evidence=self.proof()))
+        self.assertIn("已執行",self.work(self.other,"submit",id=1,revision=4,evidence=self.proof(text="可核對的成果第二版")))
         with self.assertRaises(ValueError):
             self.d.change(dict(op="chair_config",room=self.room,term=self.term,goal="完成短片",review=1,revision=3,result="更新",accept=True))
         self.assertIn("已執行",self.work(self.key,"approve",id=1,revision=5))
@@ -2305,8 +2306,9 @@ class ChairTests(unittest.TestCase):
         self.assertEqual(self.project()["remaining_reminders"],3)
         self.work(self.key,"return",id=1,revision=4)
         spend()
-        self.work(self.other,"submit",id=1,revision=5,evidence=self.proof())
+        self.assertIn("重複",self.work(self.other,"submit",id=1,revision=5,evidence=self.proof()))
         self.assertEqual(self.project()["remaining_reminders"],2)
+        self.work(self.other,"submit",id=1,revision=5,evidence=self.proof(text="重新製作的短片版本"))
         self.work(self.key,"approve",id=1,revision=6)
         self.assertEqual(self.project()["remaining_reminders"],3)
         self.assertEqual(self.board()["flow"]["quota"]["hour"],2)
