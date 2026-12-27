@@ -76,11 +76,11 @@ def configure(db,room,body,states):
         if type(body.get("refill",False)) is not bool:raise ValueError("無效的提醒設定")
         if body.get("refill") is True:
             if task["alert"].get("code")!="limit":raise ValueError("請重新整理提醒")
-            if p.get("spent",0)<PROJECT_LIMIT:raise ValueError("目前不需補充提醒")
-            p["spent"]=0
+            if p.get("dry",0)<3:raise ValueError("目前不需補充提醒")
+            p.update(dry=0,cool_until=0)
             for t in p["tasks"]:
                 if t.get("alert",{}).get("code")=="limit":t.pop("alert")
-            log(p,"屋主補充六次專案提醒")
+            log(p,"屋主恢復主持檢查，保留時段上限")
         else:
             task.pop("alert")
             task["acked"]=True
@@ -115,9 +115,9 @@ def configure(db,room,body,states):
     if p and goal.strip()!=p["goal"]:
         p.pop("rework",None)
         for k in ("request","signal","checkpoint","warning"):p.pop(k,None)
-        p["budget"]=0
+        p.update(budget=0,autonomous=False)
         p.pop("brief",None)
-        p["spent"]=0
+        p.update(dry=0,cool_until=0)
         for t in p["tasks"]:
             if t.get("alert",{}).get("code")=="limit":t.pop("alert")
         p["revision"]=p.get("revision",0)+1
@@ -183,9 +183,9 @@ def snapshot(db,room,p,preview=False):
     names=roster(db,room)
     name=lambda k:names.get(k,"未指定")
     alerts=[dict(t["alert"],source=t.get("source"),who=name(t["who"]),title=t["title"],state=t["state"],revision=t.get("revision",0),
-                 report=t.get("report",""),refill=t["alert"]["code"]=="limit" and p.get("spent",0)>=PROJECT_LIMIT) for t in p["tasks"] if t.get("alert")]
+                 report=t.get("report",""),refill=t["alert"]["code"]=="limit" and p.get("dry",0)>=3) for t in p["tasks"] if t.get("alert")]
     waiting_member=(p.get("wait") or {}).get("member")
-    return dict(wait_name=names.get(waiting_member,""),due=(p.get("checkpoint") or {}).get("at"),wait_source=(p.get("wait") or {}).get("origin"),warning=p.get("warning",""),request=p.get("request"),flow_rev=p.get("flow_rev",0),alerts=alerts,remaining_reminders=max(0,PROJECT_LIMIT-p.get("spent",0)),project_state=project_state(p),goal=p["goal"],term=p["term"],host=p["host"] if p["host"] in names else "",
+    return dict(wait_name=names.get(waiting_member,""),due=(p.get("checkpoint") or {}).get("at"),wait_source=(p.get("wait") or {}).get("origin"),warning=p.get("warning",""),request=p.get("request"),flow_rev=p.get("flow_rev",0),alerts=alerts,remaining_reminders=max(0,3-p.get("dry",0)),wake_status=flow.quota(p),project_state=project_state(p),goal=p["goal"],term=p["term"],host=p["host"] if p["host"] in names else "",
                 chair=name(p["host"]),phase=p["phase"],deputy=name(p["deputy"]),
                 waiting=(p.get("wait") or {}).get("reason",""),history=p["history"],
                 until={"work":"工作回報","owner":"屋主發言","online":"成員上線"}.get((p.get("wait") or {}).get("until"),""),
@@ -276,7 +276,7 @@ def prompt(db,room,seq,mid,floor=0):
         if task["id"] in gated:task["state"]="等待屋主決策，不執行此工作"
     data["voted"]=row[0] in p["votes"]
     data["candidates"]=[name for key,name in roster(db,room).items() if key in p["electors"] and key in p["ready"]]
-    protocol=("工作操作需帶 id 及最新整數 revision。執行中可用 progress 回報 percent（遞增 0–99）、minutes（預計剩餘 1–1440 分鐘）、reason（進展）。"
+    protocol=("工作操作需帶 id 及最新整數 revision。解除受阻時用 accept 附 evidence 本群新依據序號。執行中可用 progress 回報 percent（遞增 0–99）、minutes（預計剩餘 1–1440 分鐘）、reason（進展）。"
               "submit 前先在群聊交付實際成果，再附 evidence 整數原文序號及 reason 說明。驗收要核對原文及目標，不能查證就退回。")
     if host and mid==p.get("idle_event"):
         protocol+="閒置進度檢查：只喚醒你一次。核對目標、已完成成果、缺口與可用能力。可推進就用 assign 分工或 call 指定合適住戶；有工作在跑就等回報。缺資料先找替代方案，確需屋主時用 decide 或 pause，完成用 close。無法推進請說明具體阻礙及恢復條件，不可只重述摘要、重試失敗工作或反覆安排檢查。"
@@ -331,6 +331,7 @@ def owner_control(db,room,action):
     if action=="message":
         p.pop("signal",None)
         p.pop("manual_stop",None)
+        p.pop("continued_epoch",None)
         p["calls"]=[]
         p.pop("auto_round",None)
         if p.get("owner_hold"):
@@ -461,10 +462,15 @@ def operate(db,room,seq,key,raw,floor=0,idle_dispatch=False):
             n=raw.get("evidence")
             if not evidence_exists(db,room,dict(task,evidence=n),floor):return "請先在本群提供成果，再附上可核對的原文序號"
             task.pop("origin",None)
+            flow.evidence_credit(db,room,p,n,"收到新成果")
             task.update(result=reason,evidence=n)
         elif op=="approve" and not evidence_exists(db,room,task,floor):
             return "無法核對成果，請退回補件或交由屋主處理"
         elif op in ("return","accept"):
+            if op=="accept" and task["state"]=="受阻" and "evidence" in raw:
+                n=raw["evidence"]
+                if not evidence_exists(db,room,dict(task,evidence=n),max(floor,task.get("blocked_after",0))):return "請附受阻後的新依據"
+                flow.evidence_credit(db,room,p,n,"解除阻礙並附新依據")
             if op=="return":flow.delivery(task)
             reset_delivery(task)
             if op=="return":task["report"]=reason
@@ -472,7 +478,9 @@ def operate(db,room,seq,key,raw,floor=0,idle_dispatch=False):
             task.pop("eta",None)
             task.pop("percent",None)
             task.pop("report",None)
-            if op=="block":task["report"]=reason
+            if op=="block":
+                task["report"]=reason
+                task["blocked_after"]=db.execute("SELECT coalesce(max(seq),0) FROM messages WHERE room=?",(room,)).fetchone()[0]
         task["state"]={"accept":"執行中","progress":"執行中","block":"受阻","submit":"待驗收","approve":"已完成","return":"執行中"}[op]
         progress(task)
         if op in ("submit","block") and key!=p["host"]:
@@ -518,7 +526,7 @@ def progress(task):
     task["revision"]=task.get("revision",0)+1
 
 
-PROJECT_LIMIT=6
+
 
 
 def escalate(p,t,reason,code="attention"):
@@ -533,8 +541,6 @@ def monitor(db,room,p,row,now,transfer,returned):
     from .directory import settings
     from .group_turns import capacity
     seq,state,remaining=row or (None,"missing",0)
-    if p.get("watch_round")!=seq:
-        p.update(watch_round=seq,notices=0)
     pending=[t for t in p["tasks"] if t["state"]!="已完成"]
     host=p["host"]
     active=state=="open" and remaining>1 and settings(db,room)["mode"]!="individual"
@@ -556,19 +562,18 @@ def monitor(db,room,p,row,now,transfer,returned):
             due=max(t["updated"]+300,t.get("eta",0))
             if scheduled.get(member) and now<scheduled[member]:continue
             if now<due and not (active and member in returned and t["state"]=="待接受"):continue
+        if not active and p.get("autonomous") and state in ("open","done") and p.get("manual_stop")!=seq:continue
         if not active:
             escalate(p,t,"目前沒有可用的討論回合或額度，請確認進度後回群聊")
-        elif p.get("spent",0)>=PROJECT_LIMIT:
+        elif p.get("dry",0)>=3:
             escalate(p,t,"專案自動提醒已用完","limit")
-        elif p.get("notices",0)>=3:
-            escalate(p,t,"本輪提醒已達上限，請確認進度")
         else:
             work.append(t)
     if blocked or not active:return False
     if not work and not transfer:
         return any(t["state"] in ("待接受","執行中") and not t.get("alert") and not t.get("acked")
                    and t.get("notified")!=t.get("revision",0) for t in pending)
-    if p.get("spent",0)>=PROJECT_LIMIT or p.get("notices",0)>=3:return False
+    if flow.quota(p,now)["reason"]:return False
     # A scheduled peer does not consume a reply slot or block another task.
     busy=db.execute("""SELECT 1 FROM schedules WHERE member=? UNION ALL SELECT 1 FROM group_turns
               WHERE member=? AND (deadline IS NULL OR deadline>0)""",(host,host)).fetchone()
@@ -584,8 +589,7 @@ def monitor(db,room,p,row,now,transfer,returned):
         t.update(notified=t.get("revision",0),notified_at=now)
         t.pop("unavailable",None)
     p.pop("signal",None)
-    p["notices"]=p.get("notices",0)+1
-    p["spent"]=p.get("spent",0)+1
+    flow.charge(p,now)
     reason="、".join(str(t["id"])+" "+t["state"] for t in work)
     p["idle_done"]=milestone(p,seq)
     if work:log(p,"喚醒主持人 · "+reason)
@@ -611,7 +615,7 @@ def idle_check(db,room,p,row,now):
     if (state!="open" or left<2 or p.get("manual_stop")==seq or p.get("auto_round")==seq
         or host not in p["ready"] or p.get("idle_done")==key
         or any(p.get(k) for k in ("owner_hold","wait","closed","request","signal","checkpoint","warning"))
-        or p.get("spent",0)>=PROJECT_LIMIT or p.get("notices",0)>=3
+        or flow.quota(p,now)["reason"]
         or any(t.get("alert") or t.get("eta",0)>now or t["state"] in ("待驗收","受阻")
                for t in p["tasks"])
         or settings(db,room)["mode"]=="individual"):
@@ -637,7 +641,8 @@ def idle_check(db,room,p,row,now):
         log(p,"無法派送閒置檢查，請核對主持人連線及入群權限")
         return False
     event=db.execute("SELECT event FROM group_turns WHERE seq=? AND member=?",(seq,host)).fetchone()[0]
-    p.update(idle_event=event,idle_done=key,spent=p.get("spent",0)+1,notices=p.get("notices",0)+1)
+    p.update(idle_event=event,idle_done=key)
+    flow.charge(p,now)
     for t in p["tasks"]:
         if t["state"] in ("待接受","執行中") and not t.get("acked"):
             t.update(notified=t.get("revision",0),notified_at=now)
@@ -650,6 +655,12 @@ def tick(db,states):
     for room,data in db.execute("SELECT room,data FROM chairs").fetchall():
         p=json.loads(data)
         if p.get("closed"):continue
+        if "spent" in p:
+            p.pop("spent")
+            p.pop("notices",None)
+            if p.get("warning")=="本輪或專案提醒額度不足，請確認進度":p.pop("warning")
+            for task in p["tasks"]:
+                if task.get("alert",{}).get("code")=="limit":task.pop("alert")
         ready=available(db,room,states)
         failed={key for key,status in db.execute("""SELECT member,status FROM turn_results
             JOIN round_control USING(room,seq) WHERE room=? AND state='open'""",(room,))

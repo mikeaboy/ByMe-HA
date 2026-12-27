@@ -435,7 +435,7 @@ def describe(db,live,groups):
             idle=False
         elif project and idle and note=="等待接話" and project.get("idle_done")==chairs.milestone(project,seq):
             note="已檢查 · 等待新進度"
-        elif project and idle and note=="等待接話" and (project.get("spent",0)>=chairs.PROJECT_LIMIT or project.get("notices",0)>=3):
+        elif project and idle and note=="等待接話" and project.get("dry",0)>=3:
             note="主持提醒額度已用完"
         items=plans(db,room,seq)
         if items and state=="open" and not db.execute("SELECT 1 FROM group_turns WHERE seq=? AND wait_for IS NULL AND (deadline IS NULL OR deadline>0)",(seq,)).fetchone():

@@ -1670,7 +1670,7 @@ class ChairTests(unittest.TestCase):
         job=self.answer(self.key,"缺樣本，暫時無新進度")
         self.assertIn("閒置進度檢查",job["text"])
         for offset in (40,80,600,172800):self.assertFalse(self.watch_tick(offset))
-        self.assertEqual(self.project()["remaining_reminders"],5)
+        self.assertEqual(self.project()["remaining_reminders"],2)
 
     def test_idle_assign_only_target(self):
         self.start_idle()
@@ -1681,14 +1681,15 @@ class ChairTests(unittest.TestCase):
         self.do(self.other,"accept",id=1)
         self.quiet()
         self.assertFalse(self.watch_tick(45))
-        self.assertEqual(self.watch_tick(76),[(self.key,)])
+        self.assertFalse(self.watch_tick(76))
+        self.assertEqual(self.watch_tick(332),[(self.key,)])
 
     def test_idle_no_approval_bypass(self):
         self.start_idle()
         self.work(self.key,"decide",options=["a","b"],risk="cost")
         self.assertFalse(self.watch_tick(35))
         self.assertFalse(self.watch_tick(7200))
-        self.assertEqual(self.project()["remaining_reminders"],6)
+        self.assertEqual(self.project()["remaining_reminders"],3)
 
     def test_idle_no_retry_or_budget_overrun(self):
         from server import chairs
@@ -1701,7 +1702,7 @@ class ChairTests(unittest.TestCase):
         with self.db:
             self.db.execute("DELETE FROM turn_results")
             p=chairs.load(self.db,self.room)
-            p["notices"]=3
+            p["dry"]=3
             chairs.save(self.db,self.room,p)
         self.assertFalse(self.watch_tick(100))
         self.assertFalse(self.watch_tick(140))
@@ -1756,7 +1757,7 @@ class ChairTests(unittest.TestCase):
         self.assertFalse(self.watch_tick())
         self.assertFalse(self.watch_tick(29))
         self.assertEqual(self.watch_tick(31),[(self.key,)])
-        self.assertEqual(self.project()["remaining_reminders"],5)
+        self.assertEqual(self.project()["remaining_reminders"],2)
         self.assertEqual(self.watch_tick(301),[(self.key,)])
         self.quiet()
         self.assertFalse(self.watch_tick(620))
@@ -1901,7 +1902,7 @@ class ChairTests(unittest.TestCase):
         with self.db:self.db.execute("DELETE FROM group_turns WHERE member=?",(self.key,))
         self.assertCountEqual(self.watch_tick(310),[(self.key,),(self.other,)])
         self.assertEqual(self.db.execute("SELECT count(*) FROM schedules").fetchone()[0],1)
-        self.assertEqual(self.project()["remaining_reminders"],5)
+        self.assertEqual(self.project()["remaining_reminders"],2)
 
     def test_durable_reminder_and_escalation(self):
         self.setup_team()
@@ -1913,7 +1914,7 @@ class ChairTests(unittest.TestCase):
             group_turns.install(db)
             with db,patch("time.time",return_value=time.time()+610):
                 group_turns.settle(db,{k:"online" for k in self.tokens})
-        self.assertEqual(self.project()["remaining_reminders"],5)
+        self.assertEqual(self.project()["remaining_reminders"],2)
         self.assertEqual(len(self.project()["alerts"]),1)
         self.assertFalse(self.watch_tick(620))
         self.assertIn("已執行",self.work(self.other,"accept",id=1,revision=1))
@@ -1926,7 +1927,7 @@ class ChairTests(unittest.TestCase):
         self.quiet()
         with self.db:
             p=chairs.load(self.db,self.room)
-            p["spent"]=6
+            p["dry"]=3
             chairs.save(self.db,self.room,p)
         self.assertFalse(self.watch_tick(305))
         a=self.project()["alerts"][0]
@@ -1934,7 +1935,7 @@ class ChairTests(unittest.TestCase):
         self.d.change(dict(op="chair_config",goal="完成短片",room=self.room,term=self.term,
                            resolve_alert=a["key"],revision=a["revision"],refill=True))
         self.assertEqual(self.watch_tick(315),[(self.key,)])
-        self.assertEqual(self.project()["remaining_reminders"],5)
+        self.assertEqual(self.project()["remaining_reminders"],2)
 
     def test_reconnected_assignee_only_once(self):
         self.setup_team()
@@ -1956,12 +1957,12 @@ class ChairTests(unittest.TestCase):
             p["tasks"].append(dict(p["tasks"][0],id=2,title="另一工作"))
             chairs.save(self.db,self.room,p)
         self.assertEqual(self.watch_tick(320),[(self.key,)])
-        self.assertEqual(self.project()["remaining_reminders"],5)
+        self.assertEqual(self.project()["remaining_reminders"],2)
         with closing(sqlite3.connect(self.path)) as db,db:
             group_turns.install(db)
             group_turns.settle(db,{k:"online" for k in self.tokens})
             self.assertEqual(db.execute("SELECT count(*) FROM group_turns").fetchone()[0],1)
-        self.assertEqual(self.project()["remaining_reminders"],5)
+        self.assertEqual(self.project()["remaining_reminders"],2)
 
     def flow_action(self,action,**fields):
         p=self.project()
@@ -2230,6 +2231,130 @@ class ChairTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.flow_action("plan",id=1,revision=1,depends=[])
         with self.assertRaises(ValueError):self.flow_action("profile",member="direct:outside",text="無")
         self.assertEqual(self.project()["tasks"][0]["criteria"],"交付檔案")
+
+    def test_autonomous_round_is_opt_in_and_does_not_loop(self):
+        self.setup_team()
+        self.quiet()
+        with self.db:self.db.execute("UPDATE discussions SET used=cap")
+        self.watch_tick(90)
+        self.assertEqual(self.db.execute("SELECT seq FROM discussions").fetchone()[0],self.round_id)
+        self.flow_action("budget",limit=0,autonomous=True)
+        self.watch_tick(100)
+        self.watch_tick(131)
+        new,cap=self.db.execute("SELECT seq,cap FROM discussions").fetchone()
+        self.assertNotEqual(new,self.round_id)
+        self.assertLessEqual(cap,3)
+        self.assertEqual(self.board()["flow"]["budget"],0)
+        self.quiet()
+        with self.db:self.db.execute("UPDATE discussions SET used=cap")
+        for n in range(48):self.watch_tick(200+n*3600)
+        self.assertEqual(self.db.execute("SELECT seq FROM discussions").fetchone()[0],new)
+
+    def test_real_work_quota_and_no_repost_credit(self):
+        from server import chairs,project_flow as f
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.do(self.other,"accept",id=1)
+        def spend():
+            with self.db:
+                p=chairs.load(self.db,self.room)
+                f.charge(p,time.time())
+                chairs.save(self.db,self.room,p)
+        spend()
+        self.work(self.other,"progress",id=1,revision=2,percent=20,minutes=5)
+        self.assertEqual(self.project()["remaining_reminders"],2)
+        self.work(self.other,"submit",id=1,revision=3,evidence=self.proof())
+        self.assertEqual(self.project()["remaining_reminders"],3)
+        self.work(self.key,"return",id=1,revision=4)
+        spend()
+        self.work(self.other,"submit",id=1,revision=5,evidence=self.proof())
+        self.assertEqual(self.project()["remaining_reminders"],2)
+        self.work(self.key,"approve",id=1,revision=6)
+        self.assertEqual(self.project()["remaining_reminders"],3)
+        self.assertEqual(self.board()["flow"]["quota"]["hour"],2)
+
+    def test_block_credit_requires_fresh_proof(self):
+        from server import chairs,project_flow as f
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        old=self.proof()
+        self.work(self.other,"block",id=1,revision=1)
+        with self.db:
+            p=chairs.load(self.db,self.room)
+            f.charge(p,time.time())
+            chairs.save(self.db,self.room,p)
+        self.assertIn("新依據",self.work(self.other,"accept",id=1,revision=2,evidence=old))
+        self.assertEqual(self.project()["remaining_reminders"],2)
+        self.assertIn("已執行",self.work(self.other,"accept",id=1,revision=2,evidence=self.proof()))
+        self.assertEqual(self.project()["remaining_reminders"],3)
+
+    def test_autonomous_rate_limit_waits_then_recovers(self):
+        from server import chairs
+        self.setup_team()
+        self.flow_action("budget",limit=0,autonomous=True)
+        self.quiet()
+        with self.db:
+            self.db.execute("UPDATE discussions SET used=cap")
+            p=chairs.load(self.db,self.room)
+            p["wake_times"]=[time.time()]*12
+            chairs.save(self.db,self.room,p)
+        self.watch_tick(1)
+        self.watch_tick(3599)
+        self.assertEqual(self.db.execute("SELECT seq FROM discussions").fetchone()[0],self.round_id)
+        with closing(sqlite3.connect(self.path)) as db,db,patch("time.time",return_value=time.time()+3601):
+            group_turns.settle(db,{k:"online" for k in self.tokens})
+        self.assertNotEqual(self.db.execute("SELECT seq FROM discussions").fetchone()[0],self.round_id)
+
+    def test_rolling_caps_survive_earned_progress(self):
+        from server import project_flow as f
+        p=dict(tasks=[],history=[])
+        for h in range(5):
+            now=h*3600
+            for i in range(12):
+                self.assertFalse(f.quota(p,now)["reason"])
+                f.charge(p,now)
+                f.earned(p,"成果")
+            self.assertTrue(f.quota(p,now+3599)["reason"])
+        self.assertEqual(f.quota(p,6*3600)["until"],86400)
+        self.assertFalse(f.quota(p,86400)["reason"])
+
+    def test_cooldown_restart_and_decision(self):
+        from server import chairs,project_flow as f
+        self.setup_team()
+        self.quiet()
+        now=time.time()
+        with self.db:
+            p=chairs.load(self.db,self.room)
+            f.charge(p,now)
+            f.signal(p,"檢查")
+            chairs.save(self.db,self.room,p)
+        self.assertFalse(self.watch_tick(299))
+        self.assertEqual(self.watch_tick(301),[(self.key,)])
+        self.quiet()
+        with self.db:
+            p=chairs.load(self.db,self.room)
+            f.signal(p,"檢查")
+            chairs.save(self.db,self.room,p)
+        self.assertFalse(self.watch_tick(1199))
+        self.assertEqual(self.watch_tick(1202),[(self.key,)])
+        self.quiet()
+        self.assertFalse(self.watch_tick(90000))
+        self.assertEqual(self.project()["remaining_reminders"],0)
+        self.work(self.key,"decide",options=["甲","乙"],risk="費用")
+        self.flow_action("resolve",key=self.project()["request"]["key"],choice=0)
+        self.assertEqual(self.project()["remaining_reminders"],3)
+
+    def test_autonomy_cannot_override_manual_controls(self):
+        self.setup_team()
+        self.flow_action("budget",limit=0,autonomous=True)
+        self.action("end")
+        self.quiet()
+        self.watch_tick(1)
+        self.watch_tick(3600)
+        self.assertEqual(self.db.execute("SELECT state FROM round_control").fetchone()[0],"ended")
+        self.flow_action("budget",limit=2)
+        self.assertFalse(self.board()["flow"]["autonomous"])
+        with self.assertRaises(ValueError):self.flow_action("budget",limit=1,autonomous=True)
 
     def test_budget_is_not_agent_controlled(self):
         self.setup_team()

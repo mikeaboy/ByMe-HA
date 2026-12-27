@@ -1280,8 +1280,15 @@ async function projectBoard(k){
     }else{
      const limit=el('select');limit.setAttribute('aria-label','專案延續次數');
      for(let i=0;i<=6;i++)limit.add(new Option(i?'剩餘 '+i+' 次':'關閉延續',i,false,i===f.budget));
-     rows.push(strong('跨回合延續'),text('每次最多 3 則，會使用 AI 額度。手動停止後不會重開。'),limit,
-      button('儲存延續設定',()=>configure('budget',{limit:Number(limit.value)}),'soft'));
+     if(f.quota){
+      const q=f.quota;
+      limit.add(new Option('自主專案模式','auto',false,!!f.autonomous));
+      rows.push(text('無進展時還可檢查 '+q.remaining+' 次 · 近 1 小時 '+q.hour+'/12 · 近 24 小時 '+q.day+'/60'));
+      if(q.reason)rows.push(text(q.reason+(q.until?' · '+stamp(q.until)+' 後可用':'')));
+      if(!q.remaining)rows.push(button('恢復主持檢查',()=>configure('reset_checks'),'soft'));
+     }
+     rows.push(strong('跨回合延續'),text('自主模式會取代固定次數。每次最多 3 則，會使用 AI 額度。手動停止後不會重開。'),limit,
+      button('儲存延續設定',()=>configure('budget',limit.value==='auto'?{limit:0,autonomous:true}:{limit:Number(limit.value)}),'soft'));
      if(f.checkpoint)rows.push(text('預定檢查 · '+stamp(f.checkpoint.at)+' · '+f.checkpoint.reason),
       button('取消檢查',()=>configure('cancel_check'),'soft'));
      if(f.request)rows.push(button('前往我的審核',myReviews,'primary'));
@@ -1334,7 +1341,7 @@ function chairPanel(k){
   return save({goal:area.value.trim(),host:picker.value});
  }),el('p','hint','儲存後傳送群聊訊息開始。更改目標保留工作，封存決策並清除目前摘要。')];
  if(p){
-  if(p.remaining_reminders!=null)rows.push(el('p','hint','專案自動提醒剩餘 '+p.remaining_reminders+' 次'));
+  if(p.remaining_reminders!=null)rows.push(el('p','hint','無進展時還可檢查 '+p.remaining_reminders+' 次'));
   rows.unshift(button('專案看板',()=>projectBoard(k),'soft'),el('p','',p.phase+' · '+p.chair+'　副主持 '+p.deputy));
   if(p.waiting)rows.push(el('p','',p.waiting+' · 等待'+p.until),button('改為屋主暫停',async()=>{
    await change({op:'discussion_pause',room:k,seq:directory.live[k].round_seq});closeSheet();

@@ -5,6 +5,52 @@ import secrets
 import time
 from collections import Counter
 
+def quota(p,now=None):
+    """Rolling project limits. Successful outcomes never erase actual usage."""
+    now=time.time() if now is None else now
+    day=sorted(t for t in p.get("wake_times",[]) if t>now-86400)
+    hour=[t for t in day if t>now-3600]
+    dry=p.get("dry",0)
+    until=max(p.get("cool_until",0),hour[-12]+3600 if len(hour)>=12 else 0,
+              day[-60]+86400 if len(day)>=60 else 0)
+    reason=""
+    if dry>=3:reason="連續三次未見成果，暫停自主喚醒。等待新成果或屋主決策"
+    elif until>now:
+        reason=("已達自主喚醒時限" if len(hour)>=12 or len(day)>=60 else "等待實質進展，主持人冷卻中")
+    return dict(remaining=max(0,3-dry),hour=len(hour),day=len(day),reason=reason,
+                until=until if until>now and dry<3 else None)
+
+
+def charge(p,now):
+    p["wake_times"]=[t for t in p.get("wake_times",[]) if t>now-86400]+[now]
+    p["dry"]=min(3,p.get("dry",0)+1)
+    p["cool_until"]=now+(300 if p["dry"]==1 else 900)
+
+
+def earned(p,why):
+    from .chairs import log
+    if p.get("dry"):log(p,"恢復主持提醒 · "+why)
+    p.update(dry=0,cool_until=0,epoch=p.get("epoch",0)+1)
+    if p.get("warning") in ("本輪或專案提醒額度不足，請確認進度","有新進度但延續或提醒額度不足，請回到群聊"):
+        p.pop("warning",None)
+    for t in p["tasks"]:
+        if t.get("alert",{}).get("code")=="limit":t.pop("alert")
+
+
+def evidence_credit(db,room,p,n,why):
+    import hashlib
+    row=db.execute("SELECT body FROM messages WHERE seq=? AND room=?",(n,room)).fetchone()
+    if not row:return
+    body=row[0].split("【ByMe ·",1)[0]
+    actor=db.execute("SELECT speaker FROM group_posts WHERE seq=?",(n,)).fetchone()
+    if actor and actor[0]:body=body.removeprefix(actor[0]+"：")
+    text,sep,attachment=body.partition("\x1e")
+    token=hashlib.sha256((attachment if sep else "".join(text.casefold().split())).encode()).hexdigest()
+    if not (attachment or text.strip()) or token in p.get("credited",[]):return
+    p["credited"]=(p.get("credited",[])+[token])[-256:]
+    earned(p,why)
+
+
 def line(value,n=160):
     if not isinstance(value,str) or not value.strip() or len(value)>n or not value.isprintable():
         raise ValueError("請檢查文字與長度")
@@ -93,6 +139,7 @@ def score(p,key,kind):
 def assess(p,t,approved):
     score(p,t["who"],"success" if approved else "returned")
     if approved:
+        earned(p,"成果通過驗收")
         score(p,p["host"],"led")
         release(p)
         if all(t["state"]=="已完成" for t in p["tasks"]):
@@ -130,7 +177,7 @@ def view(db,room,p,names):
     for t in p["tasks"]:
         if t["state"]!="已完成":milestones.setdefault(t.get("milestone","未分組"),[0,0])[1]+=1
     return dict(rev=p.get("flow_rev",0),team=team(db,p,names),health=health(p),milestones=milestones,
-                budget=p.get("budget",0),checkpoint=p.get("checkpoint"),request=p.get("request"),
+                autonomous=p.get("autonomous",False),quota=quota(p),budget=p.get("budget",0),checkpoint=p.get("checkpoint"),request=p.get("request"),
                 handoff=p.get("handoff_note",""),closed=p.get("closed"),lessons=p.get("lessons",[]),
                 decisions=p.get("choices",[]),summary=report(db,room,p))
 
@@ -159,11 +206,24 @@ def owner(db,room,p,body):
         lock_task(p,node)
         chairs.progress(node)
         note="更新工作規劃 "+str(node["id"])
+    elif action=="reset_checks":
+        if p.get("dry",0)<3:raise ValueError("目前不需恢復檢查")
+        p.update(dry=0,cool_until=0)
+        for t in p["tasks"]:
+            if t.get("alert",{}).get("code")=="limit":t.pop("alert")
+        signal(p,"屋主要求重新檢查進度")
+        note="恢復主持檢查，保留時段上限"
     elif action=="budget":
         limit=body.get("limit")
         if type(limit)!=int or not 0<=limit<=6:raise ValueError("可設定 0 至 6 次")
-        p["budget"]=limit
-        note=f"設定延續剩餘次數為 {limit}"
+        auto=body.get("autonomous",False)
+        if type(auto) is not bool or (auto and limit):raise ValueError("請選擇一種延續模式")
+        if p.get("autonomous") and not auto:
+            p.pop("end_seq",None)
+            if p.get("signal","").startswith("本輪結束，請核對"):p.pop("signal")
+        p.update(autonomous=auto,budget=limit)
+        if p.get("warning")=="有新進度但延續或提醒額度不足，請回到群聊":p.pop("warning")
+        note="啟用自主專案模式" if auto else f"設定延續剩餘次數為 {limit}"
     elif action=="profile":
         k=body.get("member")
         if not isinstance(k,str) or k not in chairs.roster(db,room):raise ValueError("成員已變更")
@@ -178,7 +238,7 @@ def owner(db,room,p,body):
     elif action=="reopen":
         if not p.get("closed"):raise ValueError("專案尚未結案")
         p.pop("closed")
-        p.update(budget=0,term=secrets.token_hex(5),warning="",strikes=0)
+        p.update(autonomous=False,budget=0,term=secrets.token_hex(5),warning="",strikes=0)
         note="重新開啟專案，等待屋主發言"
     elif action=="resolve":
         req=p.get("request")
@@ -196,7 +256,7 @@ def owner(db,room,p,body):
             verify_close(db,room,p)
             p["closed"]=dict(at=int(time.time()),report=req["title"],summary=report(db,room,p))
             p["lessons"]=(p.get("lessons",[])+[req["detail"]])[-10:]
-            p.update(budget=0,term=secrets.token_hex(5),wait=None)
+            p.update(autonomous=False,budget=0,term=secrets.token_hex(5),wait=None)
             for key in ("signal","checkpoint","warning"):p.pop(key,None)
             from .group_turns import cancel_pending
             cancel_pending(db,room)
@@ -210,6 +270,7 @@ def owner(db,room,p,body):
                 signal(p,"屋主已決定，請依核准範圍繼續")
         p["choices"]=(p.get("choices",[])+[dict(text=note,source=req["source"])])[-20:]
         p.pop("request")
+        earned(p,"屋主完成決策")
     else:raise ValueError("未知專案操作")
     changed(p)
     chairs.log(p,"屋主"+note)
@@ -228,7 +289,7 @@ def propose(db,room,p,seq,op,raw,reason):
     if p.get("request"):raise ValueError("已有待處理的屋主請求")
     if op=="check":
         minutes=raw.get("minutes")
-        if type(minutes)!=int or not 5<=minutes<=1440 or p.get("checkpoint") or p.get("spent",0)>=6:
+        if type(minutes)!=int or not 5<=minutes<=1440 or p.get("checkpoint") or p.get("dry",0)>=3:
             raise ValueError("只能安排一次 5–1440 分鐘後的檢查，且須有剩餘提醒")
         p["checkpoint"]=dict(at=int(time.time())+minutes*60,reason=reason,source=seq)
         return "已安排進度檢查"
@@ -282,18 +343,32 @@ def resume(db,room,p,row,now):
     if alarm and alarm["at"]<=now:
         signal(p,"預定檢查時間已到")
         p.pop("checkpoint")
-    if not p.get("signal"):return False
-    if state=="open" and left>1:
-        if p.get("spent",0)>=6 or p.get("notices",0)>=3:
-            p["warning"]="本輪或專案提醒額度不足，請確認進度"
+    auto=p.get("autonomous",False)
+    last_slot=auto and left==1 and not db.execute("SELECT 1 FROM round_control WHERE seq=? AND auto=1",(seq,)).fetchone()
+    exhausted=state=="done" or left<=0 or last_slot
+    if auto and exhausted and not p.get("signal") and not p.get("checkpoint"):
+        if db.execute("SELECT 1 FROM group_turns WHERE room=? AND (deadline IS NULL OR deadline>0)",(room,)).fetchone():
+            p.pop("end_seq",None)
             return False
-        return True
-    if state=="open" and left>0:
+        # One project review per outcome, even across system-created rounds.
+        if p.get("continued_epoch")==p.get("epoch",0) or p.get("warning"):return False
+        if any(t.get("alert") or t["state"] in ("受阻","待驗收") or t.get("eta",0)>now for t in p["tasks"]):return False
+        if not db.execute("SELECT 1 FROM discussions WHERE seq=? AND used>0",(seq,)).fetchone():return False
+        if p.get("end_seq")!=seq:
+            p.update(end_seq=seq,end_since=now)
+            return False
+        if now-p["end_since"]<30:return False
+        signal(p,"本輪結束，請核對目標與下一步，無新進度時等待")
+    if not p.get("signal") or quota(p,now)["reason"]:return False
+    if auto and exhausted and any(t.get("alert") or t["state"] in ("待驗收","受阻") for t in p["tasks"]) and p.get("signal","").startswith("本輪結束"):return False
+    if state=="open" and left>1:return True
+    if state=="open" and left>0 and not last_slot:
         p["warning"]="本輪僅餘總結額度，請確認下一步"
         return False
-    if not p.get("budget") or p.get("spent",0)>=6:
+    if not auto and not p.get("budget"):
         p["warning"]="有新進度但延續或提醒額度不足，請回到群聊"
         return False
+    if db.execute("SELECT 1 FROM schedules WHERE room=? OR member=? UNION ALL SELECT 1 FROM turn_results WHERE seq=?",(room,p["host"],seq)).fetchone():return False
     host=p["host"]
     if host not in p["ready"]:return False
     if db.execute("""SELECT 1 FROM group_turns WHERE (room=? OR member=?) AND (deadline IS NULL OR deadline>0)
@@ -319,7 +394,9 @@ def resume(db,room,p,row,now):
                (n,cap,json.dumps([host]),room))
     db.execute("UPDATE round_control SET seq=?,state='open',auto=0,event=NULL WHERE room=?",(n,room))
     db.execute("INSERT INTO group_turns(room,seq,member,event) VALUES(?,?,?,?)",(room,n,host,secrets.token_hex(16)))
-    p.update(budget=p["budget"]-1,spent=p.get("spent",0)+1,watch_round=n,notices=1,calls=[],auto_round=n)
+    if not auto:p["budget"]-=1
+    p.update(continued_epoch=p.get("epoch",0),calls=[],auto_round=n)
+    charge(p,now)
     p.pop("signal")
     p.pop("warning",None)
     changed(p)
@@ -361,7 +438,7 @@ def observe(db,room,key,seq,text):
 
 def context(db,room,p,names,floor):
     # Do not expose other rooms' titles, private tasks or past decisions to a new member.
-    pack=dict(health=health(p)[0],budget=p.get("budget",0))
+    pack=dict(health=health(p)[0],budget=p.get("budget",0),autonomous=p.get("autonomous",False))
     first=db.execute("SELECT min(seq) FROM messages WHERE room=?",(room,)).fetchone()[0]
     if not floor or (first and first>floor):
         pack["skills_load"]=[{k:v for k,v in r.items() if k!="member"} for r in team(db,p,names)[:10]]

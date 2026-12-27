@@ -35,6 +35,9 @@ def advice(p,live,presence):
     if phase=="ended":return "討論已結束 · 發言開新一輪"
     if live.get("idle") and p.get("host") and presence.get(p["host"])=="offline":
         return "主持 "+name+" 離線 · 等重新連線或改選"
+    quota=p.get("wake_status",{})
+    if quota.get("reason") and (live.get("idle") or phase=="done" or live.get("used",-1)>=live.get("cap",9999)):
+        return quota["reason"]
     if p.get("warning"):return p["warning"]
     if p.get("due") and live.get("idle"):return "等待主持人檢查 · 從專案看板查看時間"
     if live.get("schedules") and not live.get("group_work"):return "等待排程 · 從更多查看時間"
@@ -86,7 +89,7 @@ def cards(db,rooms,projects):
         for a in p["alerts"]:
             data=dict(base,resolve_alert=a["key"],revision=a["revision"])
             add("工作異常",a["who"],a["title"],a["reason"]+"\n"+a.get("report",""),a.get("source"),
-                [["已知悉",data]]+([["補充 6 次提醒",dict(data,refill=True)]] if a["refill"] else []))
+                [["已知悉",data]]+([["恢復主持檢查",dict(data,refill=True)]] if a["refill"] else []))
         if p["until"]=="屋主發言":
             add("待回覆",p["chair"],p["waiting"] or "請補充資料",p["goal"],p.get("wait_source"),[])
     for k,tid,event,title,note,seq in db.execute("""SELECT a.room,a.id,a.event,a.title,a.note,coalesce(o.source,m.seq)
