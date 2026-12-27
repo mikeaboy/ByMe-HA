@@ -1638,3 +1638,83 @@ class ChairTests(unittest.TestCase):
                 dict(term=self.term,through=self.round_id,brief="舊資料"))
         self.assertFalse(result)
         self.assertEqual(self.board()["brief"],current["brief"])
+
+    def watch_tick(self,after=0):
+        with self.db,patch("time.time",return_value=time.time()+after):
+            group_turns.settle(self.db,{k:"online" for k in self.tokens})
+            return self.db.execute("SELECT member FROM group_turns WHERE seq=?",(self.round_id,)).fetchall()
+
+    def quiet(self):
+        with self.db:self.db.execute("DELETE FROM group_turns")
+
+    def test_idle_once_and_budget(self):
+        self.setup_team()
+        self.quiet()
+        self.assertFalse(self.watch_tick())
+        self.assertFalse(self.watch_tick(58))
+        self.assertEqual(self.watch_tick(61),[(self.key,)])
+        self.quiet()
+        self.assertFalse(self.watch_tick(180))
+
+    def test_idle_respects_manual_pause(self):
+        self.setup_team()
+        self.action("pause")
+        self.quiet()
+        self.assertFalse(self.watch_tick())
+        self.assertFalse(self.watch_tick(500))
+        self.assertEqual(self.db.execute("SELECT state FROM round_control").fetchone()[0],"paused")
+
+    def test_progress_overdue_then_delivery(self):
+        from server import chairs
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.do(self.other,"accept",id=1)
+        self.quiet()
+        self.assertFalse(self.watch_tick())
+        self.assertFalse(self.watch_tick(295))
+        self.assertEqual(self.watch_tick(301),[(self.key,)])
+        self.quiet()
+        self.assertFalse(self.watch_tick(620))
+        with self.db:
+            result=chairs.operate(self.db,self.room,self.round_id,self.other,
+                dict(term=self.term,op="submit",id=1,reason="驗收資料"))
+            self.assertIn("已執行",result)
+        self.assertEqual(self.watch_tick(),[(self.key,)])
+        self.quiet()
+        self.assertFalse(self.watch_tick(700))
+
+    def test_failed_online_chair_yields(self):
+        self.setup_team()
+        self.quiet()
+        with self.db:self.db.execute("INSERT INTO turn_results VALUES(?,?,?,?,?)",
+            (self.room,self.round_id,self.key,"派送失敗 · 連線或儲存異常",time.time()))
+        self.assertFalse(self.watch_tick())
+        self.assertEqual(self.watch_tick(62),[(self.other,)])
+        self.assertEqual(self.project()["chair"],"B")
+
+    def test_reserve_last_reply(self):
+        self.setup_team()
+        self.quiet()
+        with self.db:self.db.execute("UPDATE discussions SET used=cap-1")
+        self.assertFalse(self.watch_tick())
+        self.assertFalse(self.watch_tick(400))
+
+    def test_summary_follows_progress_check(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.quiet()
+        with self.db:self.db.execute("UPDATE round_control SET auto=1")
+        self.assertFalse(self.watch_tick())
+        self.assertEqual(self.watch_tick(310),[(self.key,)])
+        self.assertEqual(self.db.execute("SELECT state FROM round_control").fetchone()[0],"open")
+        self.quiet()
+        self.watch_tick(320)
+        self.assertEqual(self.db.execute("SELECT state FROM round_control").fetchone()[0],"summary")
+
+    def test_waiting_timer_prevents_extra_chair_call(self):
+        self.setup_team()
+        self.answer(self.other,'[[WAIT:{"kind":"timer","minutes":30,"reason":"等待資料"}]]')
+        with self.db:self.db.execute("DELETE FROM group_turns WHERE member=?",(self.key,))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM schedules").fetchone()[0],1)
+        self.assertEqual(self.watch_tick(),[(self.other,)])
+        self.assertEqual(self.watch_tick(400),[(self.other,)])

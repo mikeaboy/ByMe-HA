@@ -385,7 +385,7 @@ def control(db,room,seq,action,states):
 
 
 def settle(db,states):
-    chairs.tick(db,states)
+    defer=chairs.tick(db,states)
     wake_waiters(db,states)
     rows=db.execute("""SELECT room,seq,cap,used,state,auto,event FROM round_control JOIN discussions USING(room,seq)
         WHERE state IN ('open','summary')""").fetchall()
@@ -394,7 +394,7 @@ def settle(db,states):
             if not db.execute("SELECT 1 FROM group_turns WHERE event=?",(event,)).fetchone():
                 db.execute("UPDATE round_control SET state='failed' WHERE seq=?",(seq,))
             continue
-        if not auto or used>=cap:continue
+        if seq in defer or not auto or used>=cap:continue
         if db.execute("SELECT 1 FROM schedules WHERE seq=?",(seq,)).fetchone():continue
         if db.execute("""SELECT 1 FROM group_turns WHERE seq=? AND (deadline IS NULL OR deadline>0)
                 AND (followup=0 OR ?)""",(seq,used<cap-1)).fetchone():continue

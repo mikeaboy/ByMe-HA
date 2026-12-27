@@ -16,3 +16,7 @@
 ## 手機版審核清單（dev.103）
 
 可寫入的屋主裝置以 POST `/v1/directory` 傳入 `{"op":"reviews"}`，一次讀取 `rooms`、`projects` 與 `tasks`。限現有聊天室的待驗收工作、等待屋主發言的群組及等待授權的任務。目錄快照 `review_count` 是三類事項總數。操作沿用 `chair_config` 的任期與成果核對，或 `task_approve`、`task_cancel` 的任務與事件識別碼。失敗時重新查詢，不自動重送。
+
+## 主持進度（dev.104）
+
+沿用 chairs 的專案 JSON。工作 updated、revision 記錄最近狀態變更時間與版本，notified 標記已提醒版本。舊工作首次檢查補計時起點。watch_round、idle_since、notices 保存本輪停滯起點與進度提醒次數。由 settle 在既有交易中檢查，喚醒經 offer 和 active_turn 核對權限。自動總結可延後，屋主仍可手動控制討論。

@@ -66,6 +66,7 @@ def configure(db,room,body,states):
         task=next((t for t in p["tasks"] if t["id"]==body["review"]),None)
         if not task or task["state"]!="待驗收" or body.get("result")!=task.get("result"):
             raise ValueError("成果已變更，請重新確認。")
+        progress(task)
         task["state"]="已完成" if body.get("accept") is True else "執行中"
         p["brief_dirty"]=True
         log(p,"屋主驗收工作 "+str(task["id"])+" · "+task["state"])
@@ -161,6 +162,8 @@ def prompt(db,room,seq,mid,floor=0):
     data=snapshot(db,room,p)
     data["records"]=memory.facts(p,host)
     if host:
+        data["progress"]=[dict(id=t["id"],state=t["state"],minutes=max(0,int((time.time()-t.get("updated",time.time()))/60)))
+                          for t in p["tasks"]]
         data["handoff"]={"待驗收":[t["id"] for t in p["tasks"] if t["state"]=="待驗收"],
                          "受阻":[t["id"] for t in p["tasks"] if t["state"]=="受阻"]}
         if p.get("handover"):
@@ -184,6 +187,7 @@ def prompt(db,room,seq,mid,floor=0):
                 '最後另起一行 [[TEAM:{"term":"'+p["term"]+'","op":"accept","id":1,"reason":"說明"}]]。'
                 '投票時 op 為 vote、member 填姓名，不需 id。'+json.dumps(data,ensure_ascii=False)+"\n")
     return ('目標討論。主持人掌握成員狀態、實際能力和工作進度，推進目標，記錄成果、阻礙與下一步。'
+        'progress.minutes 是各工作未更新的分鐘數。先核對待驗收與受阻工作，五分鐘無進展請確認原因或協調支援。沒有新進度勿重複發言，明確說明等待條件或整理結論。'
         '推舉中由臨時主持人先帶領討論，成員依能力、負載和成果說明理由並投票，可自薦。'
         '操作時先寫給大家看的說明，最後另起一行附一個 [[TEAM:{"term":"'+p["term"]+'","op":"vote","member":"姓名","reason":"理由"}]]。'
         'idle_silent 是本輪尚未發言的待命成員，有需要再點名。主持人可用 call 點名待命者、assign 分工（member、reason 為工作）、pause 暫停（原因 reason、until 為 owner 屋主發言、online 指定離線者上線或 work 指定執行中工作回報，後兩者填 member）。尚有可推進事項時勿暫停。'
@@ -291,6 +295,7 @@ def operate(db,room,seq,key,raw):
         elif op=="assign":
             if sum(t["state"]!="已完成" for t in p["tasks"])>=20:return "已達 20 項工作"
             p["tasks"].append(dict(id=p.get("next_task",max((t["id"] for t in p["tasks"]),default=0)+1),source=seq,who=who,title=reason,state="待接受"))
+            progress(p["tasks"][-1])
             note="分工給 "+names[who]+" · "+reason
         else:
             if who==key or who in p["calls"] or db.execute("""SELECT 1 FROM group_turns
@@ -308,6 +313,7 @@ def operate(db,room,seq,key,raw):
         allowed={"accept":["待接受","受阻"],"block":["待接受","執行中"],"submit":["執行中"],"approve":["待驗收"],"return":["待驗收"]}
         if task["state"] not in allowed[op]:return "工作狀態已變更"
         task["state"]={"accept":"執行中","block":"受阻","submit":"待驗收","approve":"已完成","return":"執行中"}[op]
+        progress(task)
         if op=="submit":task["result"]=reason
         note="工作 "+str(task["id"])+" "+task["state"]+" · "+reason
     else:return "不支援的操作"
@@ -335,10 +341,63 @@ def offer(db,room,seq,key):
     return True
 
 
+def progress(task):
+    task["updated"]=time.time()
+    task["revision"]=task.get("revision",0)+1
+
+
+def supervise(db,room,seq,p,now,remaining):
+    """Run inside settle's write transaction. Never replay failed deliveries."""
+    from .directory import settings
+    host=p["host"]
+    if p.get("owner_hold") or p.get("wait") or settings(db,room)["mode"]=="individual":
+        return False
+    if db.execute("SELECT 1 FROM schedules WHERE seq=?",(seq,)).fetchone():
+        p.pop("idle_since",None)
+        return False
+    if db.execute("SELECT 1 FROM group_turns WHERE seq=? AND (deadline IS NULL OR deadline>0)",(seq,)).fetchone():
+        p.pop("idle_since",None)
+        return False
+    if remaining<=1:return False
+    if p.get("watch_round")!=seq:
+        p.update(watch_round=seq,idle_since=now,notices=0)
+    idle=now-p.setdefault("idle_since",now)
+    pending=[t for t in p["tasks"] if t["state"]!="已完成"]
+    for t in pending:t.setdefault("updated",now)
+    urgent=[t for t in pending if t["state"] in ("待驗收","受阻") and t["who"]!=host
+            and t.get("notified")!=t.get("revision",0)]
+    overdue=[t for t in pending if t["state"] in ("待接受","執行中")
+             and now-t["updated"]>=300 and t.get("notified")!=t.get("revision",0)]
+    if p["notices"]>=3:return False
+    if not urgent and not overdue:
+        if p["tasks"] and not pending:return False
+        if pending and all(t["state"]=="待驗收" and t["who"]==host for t in pending):return False
+        if pending and all(t["state"] in ("待接受","執行中") for t in pending):
+            return any(t.get("notified")!=t.get("revision",0) for t in pending)
+        if p["notices"] or not p.get("goal"):return False
+        if idle<60:return True
+    if host not in p["ready"] or db.execute(
+            "SELECT 1 FROM turn_results WHERE seq=? AND member=?",(seq,host)).fetchone():
+        return idle<65
+    if db.execute("SELECT 1 FROM schedules WHERE member=? UNION ALL SELECT 1 FROM group_turns WHERE member=? AND (deadline IS NULL OR deadline>0)",(host,host)).fetchone():
+        return idle<65
+    if not offer(db,room,seq,host):return idle<65
+    for t in urgent+overdue:t["notified"]=t.get("revision",0)
+    p["notices"]+=1
+    reason="有成果或阻礙待確認" if urgent else "工作超過五分鐘未更新" if overdue else "討論停滯，請核對目標與下一步"
+    log(p,"喚醒主持人 · "+reason)
+    return True
+
+
 def tick(db,states):
+    defer=set()
     for room,data in db.execute("SELECT room,data FROM chairs").fetchall():
         p=json.loads(data)
         ready=available(db,room,states)
+        failed={key for key,status in db.execute("""SELECT member,status FROM turn_results
+            JOIN round_control USING(room,seq) WHERE room=? AND state='open'""",(room,))
+            if "逾時" in status or "派送失敗" in status}
+        ready=[k for k in ready if k not in failed]
         p["ready"]=ready
         now=time.time()
         changed=False
@@ -359,6 +418,7 @@ def tick(db,states):
         row=db.execute("""SELECT seq,state,cap-used FROM discussions JOIN round_control USING(room,seq)
                           WHERE room=?""",(room,)).fetchone()
         wait=p["wait"]
+        if row and row[1]!="open":p.pop("idle_since",None)
         if row and row[2]>0:
             seq,state,_=row
             removed=wait and wait["until"]!="owner" and wait["member"] not in roster(db,room)
@@ -373,5 +433,8 @@ def tick(db,states):
                 changed=True
                 state="open"
             if changed and state=="open" and p["host"] in ready:
-                offer(db,room,seq,p["host"])
+                if row[2]>1 and not db.execute("SELECT 1 FROM schedules WHERE member=?",(p["host"],)).fetchone():
+                    offer(db,room,seq,p["host"])
+            if state=="open" and supervise(db,room,seq,p,now,row[2]):defer.add(seq)
         if p!=json.loads(data):save(db,room,p)
+    return defer
