@@ -1,7 +1,7 @@
 """Room-scoped project records. No provider credentials or model calls."""
 import json
 import time
-from . import chat_content as media
+from . import chat_content as media, project_flow as flow
 
 KINDS=("決策","問題","驗收條件")
 
@@ -71,6 +71,7 @@ def board(db,room,body):
     p=chairs.load(db,room)
     if not p or p["term"]!=body.get("term"):raise ValueError("主持已變更，請重新整理")
     action=body.get("action","view")
+    if p.get("closed") and action not in ("search","view"):raise ValueError("專案已封存")
     if action=="search":
         rows,cursor=search(db,room,0,body)
         return dict(rows=rows,before=cursor)
@@ -102,6 +103,7 @@ def board(db,room,body):
             p["brief_dirty"]=True
         else:raise ValueError("未知操作")
         p["revision"]=p.get("revision",0)+1
+        p["flow_rev"]=p.get("flow_rev",0)+1
         chairs.log(p,"屋主修正摘要" if action=="correct" else "屋主更新"+kind)
         chairs.save(db,room,p)
     if any(t["state"]=="已完成" for t in p["tasks"]) and "next_task" not in p:
@@ -116,12 +118,12 @@ def board(db,room,body):
     archived=[]
     for data, in db.execute("SELECT data FROM project_archive WHERE room=? ORDER BY id DESC LIMIT 21 OFFSET ?",(room,offset)):
         t=json.loads(data)
-        archived.append(dict(id=t["id"],who=names.get(t["who"],"已離群"),title=t["title"],evidence=t.get("evidence"),result=t.get("result","")))
+        archived.append(dict(id=t["id"],who=names.get(t["who"],"已離群"),title=t["title"],criteria=t.get("criteria",""),versions=t.get("versions",[]),evidence=t.get("evidence"),result=t.get("result","")))
     anomalies=[x for x in p["history"] if any(w in x for w in
         ("異常","失敗","逾時","受阻","離線","遭拒","不可用","額度","限流","無法","未回傳","錯誤"))]
     discussion=db.execute("SELECT state FROM round_control WHERE room=?",(room,)).fetchone()
     status={"open":"開放中","paused":"已暫停","ended":"已結束","summary":"整理中","done":"已總結","failed":"總結失敗"}
-    return dict(discussion_state=status.get(discussion[0],"未開始") if discussion else "未開始",anomalies=anomalies[-15:],notes=notes,revision=p.get("revision",0),versions=p.get("versions",[])[::-1],
+    return dict(flow=flow.view(db,room,p,names),discussion_state=status.get(discussion[0],"未開始") if discussion else "未開始",anomalies=anomalies[-15:],notes=notes,revision=p.get("revision",0),versions=p.get("versions",[])[::-1],
                 brief=p.get("brief"),stale=stale(db,room,p,max(4,min(20,2*len(p["ready"])))),
                 stats=stats,archive=archived[:20],more=len(archived)>20,offset=offset,
                 project_state=chairs.project_state(p),tasks=chairs.snapshot(db,room,p)["tasks"],chair=names.get(p["host"],"待上線"),

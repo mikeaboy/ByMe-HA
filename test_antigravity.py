@@ -1880,3 +1880,192 @@ class ChairTests(unittest.TestCase):
             group_turns.settle(db,{k:"online" for k in self.tokens})
             self.assertEqual(db.execute("SELECT count(*) FROM group_turns").fetchone()[0],1)
         self.assertEqual(self.project()["remaining_reminders"],5)
+
+    def flow_action(self,action,**fields):
+        p=self.project()
+        return self.d.change(dict(op="chair_config",room=self.room,term=p["term"],goal=p["goal"],
+                                  flow=action,rev=p["flow_rev"],**fields))
+
+    def test_flow_dependencies_and_unlock(self):
+        from server import chairs
+        self.setup_team()
+        def assign(reason,deps):
+            with self.db:
+                return chairs.operate(self.db,self.room,self.round_id,self.key,
+                        dict(term=self.term,op="assign",member="B",reason=reason,depends=deps,milestone="製作",criteria="可播放"))
+        self.assertIn("前置",assign("循環",[1]))
+        self.assertIn("已執行",assign("錄音",[]))
+        self.assertIn("已執行",assign("混音",[1]))
+        self.assertIn("已執行",assign("配樂",[]))
+        self.assertIn("狀態",self.work(self.other,"accept",id=2,revision=1))
+        self.assertIn("已執行",self.work(self.other,"accept",id=1,revision=1))
+        self.assertIn("已執行",self.work(self.other,"submit",id=1,revision=2,evidence=self.proof()))
+        self.assertEqual(self.project()["tasks"][1]["state"],"等前置")
+        self.assertIn("已執行",self.work(self.key,"approve",id=1,revision=3))
+        self.assertEqual(self.board()["flow"]["milestones"]["製作"],[1,2])
+        self.assertEqual(next(t for t in self.project()["tasks"] if t["id"]==2)["state"],"待接受")
+
+    def test_flow_decision_once(self):
+        self.setup_team()
+        options=dict(options=["甲","乙"],risk="可能延期")
+        self.assertIn("僅主持",self.work(self.other,"decide",**options))
+        self.assertIn("已執行",self.work(self.key,"decide",**options))
+        r=self.d.change(dict(op="reviews"))["projects"][self.room]
+        self.assertEqual(r["request"]["detail"],"可能延期")
+        self.flow_action("resolve",key=r["request"]["key"],choice=1)
+        with self.assertRaises(ValueError):self.flow_action("resolve",key=r["request"]["key"],choice=0)
+        self.assertIn("乙",self.board()["flow"]["decisions"][0]["text"])
+
+    def test_flow_archive_and_reopen(self):
+        self.setup_team()
+        self.assertIn("缺少",self.work(self.key,"close",lesson="記錄"))
+        self.do(self.key,"assign",member="B")
+        self.do(self.other,"accept",id=1)
+        self.work(self.other,"submit",id=1,revision=2,evidence=self.proof())
+        self.work(self.key,"approve",id=1,revision=3)
+        self.assertIn("已執行",self.work(self.key,"close",lesson="先核對格式"))
+        self.flow_action("resolve",key=self.project()["request"]["key"],choice=0)
+        self.assertEqual(self.project()["project_state"],"已封存")
+        self.assertFalse(self.watch_tick(350))
+        with self.assertRaises(ValueError):self.flow_action("budget",limit=2)
+        self.flow_action("reopen")
+        self.term=self.project()["term"]
+        self.assertEqual(self.board()["flow"]["lessons"],["先核對格式"])
+        self.assertEqual(self.board()["flow"]["summary"]["count"],1)
+
+    def test_continuation_budget_and_provenance(self):
+        self.setup_team()
+        self.flow_action("budget",limit=2)
+        self.assertIn("已執行",self.work(self.key,"check",minutes=5))
+        self.assertIn("只能",self.work(self.key,"check",minutes=6))
+        self.quiet()
+        with self.db:self.db.execute("UPDATE discussions SET used=cap")
+        self.assertFalse(self.watch_tick(290))
+        with closing(sqlite3.connect(self.path)) as db,db,patch("time.time",return_value=time.time()+310):
+            group_turns.install(db)
+            group_turns.settle(db,{k:"online" for k in self.tokens})
+        self.assertEqual(self.board()["flow"]["budget"],1)
+        self.reconnect()
+        job=self.post(self.tokens[self.key])
+        self.assertIn('"system"',job["text"])
+        self.assertNotIn('不新增操作授權。", "owner"',job["text"])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM group_turns").fetchone()[0],1)
+        self.watch_tick(380)
+        self.assertEqual(self.board()["flow"]["budget"],1)
+
+    def test_manual_stop_is_final_for_timers(self):
+        self.setup_team()
+        self.flow_action("budget",limit=3)
+        self.work(self.key,"check",minutes=5)
+        self.action("end")
+        self.assertFalse(self.watch_tick(720))
+        self.assertEqual(self.board()["flow"]["budget"],3)
+        self.assertFalse(self.board()["flow"]["checkpoint"])
+
+    def test_owner_answer_resumes_once(self):
+        self.setup_team()
+        self.flow_action("budget",limit=1)
+        self.work(self.key,"decide",options=["快速","完整"],risk="風險")
+        self.quiet()
+        with self.db:self.db.execute("UPDATE discussions SET used=cap")
+        self.assertFalse(self.watch_tick())
+        self.flow_action("resolve",key=self.project()["request"]["key"],choice=1)
+        self.watch_tick()
+        self.assertEqual(self.board()["flow"]["budget"],0)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM group_turns").fetchone()[0],1)
+        self.reconnect()
+        self.assertIn("完整",self.post(self.tokens[self.key])["text"])
+
+    def test_repeated_discussion_halts(self):
+        from server import project_flow
+        self.setup_team()
+        with self.db:
+            for i in range(3):
+                stopped=project_flow.observe(self.db,self.room,self.key,self.round_id,"同樣的發言重複出現")
+        self.assertTrue(stopped)
+        self.assertEqual(self.board()["flow"]["health"][0],"注意")
+        self.flow_action("elect")
+        self.assertEqual(self.project()["phase"],"推舉中")
+
+    def test_multi_room_load_and_profile(self):
+        self.setup_team()
+        self.flow_action("profile",member=self.other,text="驗收影片")
+        self.do(self.key,"assign",member="B")
+        other=self.d.change(dict(op="group",name="第二專案",members=[self.other,self.key]))["room"]
+        self.d.change(dict(op="chair_config",room=other,goal="獨立目標",host=self.key))
+        foreign=self.d.snapshot()["projects"][other]
+        result=self.d.change(dict(op="project_board",room=other,term=foreign["term"]))
+        self.assertEqual(next(t for t in result["flow"]["team"] if t["who"]=="B")["load"],1)
+        self.assertNotIn("驗收影片",str(result))
+
+    def test_mcp_chair_to_owner_review(self):
+        from server import mcp
+        from dataclasses import replace
+        events=[]
+        def transport(url,body,headers):
+            events.append(json.loads(body)["data"]["id"])
+            return 202,b""
+        self.room="group:room"
+        with patch("threading.Thread.start"):
+            self.d.change(dict(op="setup_subscription",room=self.key))
+        link=self.links.links[self.key]
+        self.addCleanup(link.guard.close)
+        self.links.links[self.key]=replace(link,transport=transport)
+        link.guard.grant={"end":time.time()+3600}
+        probe=mcp.Probe(link.path,transport,link.archive)
+        self.addCleanup(probe.db.close)
+        probe.store,probe.room,probe.guard=self.path,self.key,link.guard
+        with probe.db:
+            probe.db.execute("INSERT INTO subs VALUES(?,?,?,?)",("https://example.openai.com/test","abc",b"x"*32,time.time()+3600))
+        with self.db:
+            self.db.execute("UPDATE private_links SET floor=0 WHERE room=?",(self.key,))
+            seq=self.db.execute("INSERT INTO messages(id,room,body) VALUES('m','group:room','hello')").lastrowid
+            group_turns.enqueue(self.db,self.room,seq,{self.key})
+        self.d.change(dict(op="chair_config",room=self.room,host=self.key,goal="核對音檔"))
+        self.reconnect()
+        msg=probe.rpc("tools/call",dict(name="read_message",arguments=dict(id=events[0])))
+        self.assertIn("decide",str(msg))
+        op=dict(term=self.project()["term"],op="decide",reason="選擇聲音",options=["A","B"],risk="時程")
+        response=probe.rpc("tools/call",dict(name="send_message",arguments=dict(reply_to=events[0],text="決策\n[[TEAM:"+json.dumps(op)+"]]")))
+        self.assertFalse(response.get("isError"))
+        self.assertEqual(self.project()["request"]["title"],"選擇聲音")
+
+    def test_codex_and_agy_use_same_protocol(self):
+        self.setup_team()
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO agy_desktops(room,owner,provider) VALUES(?,'test','codex')",(self.key,))
+        self.do(self.key,"assign",member="B",milestone="旁白",criteria="五秒")
+        self.do(self.other,"accept",id=1)
+        self.assertEqual(self.project()["tasks"][0]["milestone"],"旁白")
+        self.assertEqual(self.project()["tasks"][0]["state"],"執行中")
+
+    def test_plan_reject_cycle_older_version_and_foreign_member(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        with self.assertRaises(ValueError):self.flow_action("plan",id=1,revision=1,depends=[1])
+        self.flow_action("plan",id=1,revision=1,depends=[],criteria="交付檔案")
+        with self.assertRaises(ValueError):self.flow_action("plan",id=1,revision=1,depends=[])
+        with self.assertRaises(ValueError):self.flow_action("profile",member="direct:outside",text="無")
+        self.assertEqual(self.project()["tasks"][0]["criteria"],"交付檔案")
+
+    def test_budget_is_not_agent_controlled(self):
+        self.setup_team()
+        self.assertIn("不支援",self.work(self.key,"budget",limit=6))
+        with self.assertRaises(ValueError):self.flow_action("budget",limit=7)
+        self.assertIn("已執行",self.work(self.key,"check",minutes=5))
+        self.quiet()
+        with self.db:self.db.execute("UPDATE discussions SET used=cap")
+        self.assertFalse(self.watch_tick(350))
+        self.assertEqual(self.db.execute("SELECT seq FROM discussions").fetchone()[0],self.round_id)
+
+    def test_simulated_long_idle_does_not_chain(self):
+        self.setup_team()
+        self.flow_action("budget",limit=6)
+        self.work(self.key,"check",minutes=5)
+        self.quiet()
+        with self.db:self.db.execute("UPDATE discussions SET used=cap")
+        self.watch_tick(301)
+        self.quiet()
+        for i in range(48):self.watch_tick(3600*(i+1))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM messages WHERE id LIKE 'reply:group:project:%'").fetchone()[0],1)
+        self.assertEqual(self.board()["flow"]["budget"],5)

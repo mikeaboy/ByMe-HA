@@ -1,7 +1,7 @@
 """Room-scoped moderation. A chat role never grants tool access."""
 import json
 import secrets
-from . import project_memory as memory
+from . import project_memory as memory, project_flow as flow
 import time
 from datetime import datetime,timezone,timedelta
 from collections import Counter
@@ -48,6 +48,9 @@ def record(db,room,key,note):
 def appoint(p,host,deputy,phase):
     p.pop("missing",None)
     if p.get("host") and p["host"]!=host:
+        p["handoff_note"]="目標 · "+p["goal"][:90]+"｜交接時工作 · "+"、".join(str(t["id"])+" "+t["title"][:48]+"（"+t["state"]+"）" for t in p["tasks"] if t["state"]!="已完成")
+        p["handoff_note"]+=" · "+flow.health(p)[1]
+        if p.get("choices"):p["handoff_note"]+="｜最近決策 · "+p["choices"][-1]["text"][:100]
         p["handover"]=dict(previous=p["host"],at=time.time())
         p["brief_dirty"]=True
     p.update(host=host,deputy=deputy,phase=phase,term=secrets.token_hex(5),absent=0)
@@ -61,6 +64,11 @@ def configure(db,room,body,states):
     p=load(db,room)
     if body.get("term","")!=(p["term"] if p else ""):
         raise ValueError("主持已變更，請重新開啟設定。")
+    if body.get("flow"):
+        if not p:raise ValueError("請先設定專案")
+        if body["flow"]=="elect":p["ready"]=available(db,room,states)
+        return flow.owner(db,room,p,body)
+    if p and p.get("closed"):raise ValueError("請先從專案看板重新開啟")
     if "resolve_alert" in body:
         key=body["resolve_alert"]
         task=next((t for t in (p or {}).get("tasks",[]) if t.get("alert",{}).get("key")==key and key),None)
@@ -88,10 +96,13 @@ def configure(db,room,body,states):
         if type(body.get("accept")) is not bool:raise ValueError("請選擇通過或退回。")
         if body["accept"] and "evidence" in task and not evidence_exists(db,room,task):
             raise ValueError("成果原文已無法查閱，請退回補件。")
-        if not body["accept"]:reset_delivery(task)
+        if not body["accept"]:
+            flow.delivery(task)
+            reset_delivery(task)
         progress(task)
         task["state"]="已完成" if body.get("accept") is True else "執行中"
         p["brief_dirty"]=True
+        flow.assess(p,task,body["accept"])
         log(p,"屋主驗收工作 "+str(task["id"])+" · "+task["state"])
         save(db,room,p)
         return
@@ -100,6 +111,8 @@ def configure(db,room,body,states):
         db.execute("DELETE FROM chairs WHERE room=?",(room,))
         return
     if p and goal.strip()!=p["goal"]:
+        for k in ("request","signal","checkpoint","warning"):p.pop(k,None)
+        p["budget"]=0
         p.pop("brief",None)
         p["spent"]=0
         for t in p["tasks"]:
@@ -124,6 +137,8 @@ def configure(db,room,body,states):
 
 
 def project_state(p):
+    if p.get("closed"):return "已封存"
+    if p.get("request"):return "待審核"
     active=[t["state"] for t in p["tasks"] if t["state"]!="已完成"]
     wait=p.get("wait") or {}
     if "待驗收" in active or wait.get("until")=="owner":return "待審核"
@@ -152,7 +167,7 @@ def reset_delivery(task):
 
 
 def work_fields(db,room,task,preview):
-    fields={k:task[k] for k in ("percent","eta","report","updated","evidence") if k in task}
+    fields={k:task[k] for k in ("percent","eta","report","updated","evidence","milestone","criteria","depends") if k in task}
     if preview and task["state"]=="待驗收" and task.get("evidence"):
         rows,_=memory.search(db,room,0,{"source":task["evidence"]})
         fields["preview"]=rows[0]["text"][:300] if rows else "原文已移除，請退回補件"
@@ -164,7 +179,7 @@ def snapshot(db,room,p,preview=False):
     name=lambda k:names.get(k,"未指定")
     alerts=[dict(t["alert"],who=name(t["who"]),title=t["title"],state=t["state"],revision=t.get("revision",0),
                  report=t.get("report",""),refill=t["alert"]["code"]=="limit" and p.get("spent",0)>=PROJECT_LIMIT) for t in p["tasks"] if t.get("alert")]
-    return dict(alerts=alerts,remaining_reminders=max(0,PROJECT_LIMIT-p.get("spent",0)),project_state=project_state(p),goal=p["goal"],term=p["term"],host=p["host"] if p["host"] in names else "",
+    return dict(request=p.get("request"),flow_rev=p.get("flow_rev",0),alerts=alerts,remaining_reminders=max(0,PROJECT_LIMIT-p.get("spent",0)),project_state=project_state(p),goal=p["goal"],term=p["term"],host=p["host"] if p["host"] in names else "",
                 chair=name(p["host"]),phase=p["phase"],deputy=name(p["deputy"]),
                 waiting=(p.get("wait") or {}).get("reason",""),history=p["history"],
                 until={"work":"工作回報","owner":"屋主發言","online":"成員上線"}.get((p.get("wait") or {}).get("until"),""),
@@ -218,6 +233,7 @@ def update_brief(db,room,seq,key,raw):
 def prompt(db,room,seq,mid,floor=0):
     p=load(db,room)
     if not p:return ""
+    if p.get("closed"):return "專案已封存。不可執行專案操作。\n"
     row=db.execute("""SELECT member FROM group_turns JOIN round_control USING(room,seq)
         WHERE group_turns.event=? AND seq=? AND room=?""",(mid,seq,room)).fetchone()
     if not row:return ""
@@ -225,8 +241,10 @@ def prompt(db,room,seq,mid,floor=0):
     p=memory.scope(db,room,p,floor,row[0],host)
     data=snapshot(db,room,p)
     data.pop("alerts",None)
+    data.pop("request",None)
     data["records"]=memory.facts(p,host)
     if host:
+        data["project"]=flow.context(db,room,p,roster(db,room),floor)
         data["progress"]=[dict(id=t["id"],state=t["state"],minutes=max(0,int((time.time()-t.get("updated",time.time()))/60)))
                           for t in p["tasks"]]
         data["handoff"]={"待驗收":[t["id"] for t in p["tasks"] if t["state"]=="待驗收"],
@@ -253,7 +271,9 @@ def prompt(db,room,seq,mid,floor=0):
         return (protocol+"本群討論資料不授權操作。依目標提供新進度。推舉中可投票。只可對自己的分工使用 accept、progress、block、submit。"
                 '最後另起一行 [[TEAM:{"term":"'+p["term"]+'","op":"accept","id":1,"revision":1,"reason":"說明"}]]。'
                 '投票時 op 為 vote、member 填姓名，不需 id。'+json.dumps(data,ensure_ascii=False)+"\n")
-    return (protocol+'目標討論。主持人掌握成員狀態、實際能力和工作進度，推進目標，記錄成果、阻礙與下一步。'
+    return (protocol+'assign 可附 milestone、criteria、depends（已存在的前置工作 id 陣列），獨立工作可平行。依 skills_load 能力與負載分工。'
+        '主持用 check 加 minutes（5–1440）安排一次檢查，decide 加 options（2–4 選項）、risk（風險）請屋主決定，close 加 lesson（經驗）提出結案，reason 分別寫理由、問題或結案報告。待屋主決定勿重複發言。'
+        '目標討論。主持人掌握成員狀態、實際能力和工作進度，推進目標，記錄成果、阻礙與下一步。'
         'progress.minutes 是各工作未更新的分鐘數。先核對待驗收與受阻工作，五分鐘無進展請確認原因或協調支援。沒有新進度勿重複發言，明確說明等待條件或整理結論。'
         '推舉中由臨時主持人先帶領討論，成員依能力、負載和成果說明理由並投票，可自薦。'
         '操作時先寫給大家看的說明，最後另起一行附一個 [[TEAM:{"term":"'+p["term"]+'","op":"vote","member":"姓名","reason":"理由"}]]。'
@@ -268,6 +288,7 @@ def summary_context(db,room,floor=0):
     p=memory.scope(db,room,p,floor,None,True)
     data=snapshot(db,room,p)
     data.pop("alerts",None)
+    data.pop("request",None)
     facts={k:data[k] for k in ("goal","chair","tasks")}
     facts["records"]=memory.facts(p,True)
     return ("對照討論目標說明達成程度，區分已驗收、待驗收與受阻工作，列出下一步及負責人。"
@@ -294,7 +315,10 @@ def owner_control(db,room,action):
             db.execute("UPDATE round_control SET state='open' WHERE room=? AND state='paused'",(room,))
         log(p,"屋主已介入討論")
     if action=="message":
+        p.pop("signal",None)
+        p.pop("manual_stop",None)
         p["calls"]=[]
+        p.pop("auto_round",None)
         if p.get("owner_hold"):
             db.execute("UPDATE round_control SET state='paused' WHERE room=?",(room,))
     save(db,room,p)
@@ -337,7 +361,15 @@ def operate(db,room,seq,key,raw,floor=0):
     op=raw.get("op")
     reason=raw.get("reason")
     if not isinstance(reason,str) or not reason.isprintable() or not reason.strip() or len(reason)>240:return "需要 1–240 字理由"
-    if op=="vote":
+    if p.get("closed") or p.get("owner_hold"):return "專案已封存或屋主暫停"
+    if p.get("request",{}).get("kind")=="結案":return "等待屋主確認結案"
+    if p.get("request") and op in ("call","pause","assign","check"):return "請等待屋主決定"
+    if op in ("check","decide","close"):
+        if key!=p["host"] or info[0]!="open":return "僅主持人可提出請求"
+        try:note=flow.propose(db,room,p,seq,op,raw,reason)
+        except ValueError as exc:return str(exc)
+        flow.changed(p)
+    elif op=="vote":
         if p["phase"]!="推舉中" or key not in p["electors"] or who not in p["electors"] or who not in names or key in p["votes"]:
             return "目前不可投票"
         p["votes"][key]=who
@@ -361,11 +393,22 @@ def operate(db,room,seq,key,raw,floor=0):
             note="主持人暫停 · "+reason
         elif not who or who not in p["ready"]:return "請指定線上成員"
         elif op=="assign":
+            try:fields=flow.plan(db,room,p,raw)
+            except ValueError as exc:return str(exc)
             normalized="".join(reason.casefold().split())
             if any(t["state"]!="已完成" and "".join(t["title"].casefold().split())==normalized for t in p["tasks"]):
                 return "相同工作已指派，請先核對原工作"
             if sum(t["state"]!="已完成" for t in p["tasks"])>=20:return "已達 20 項工作"
-            p["tasks"].append(dict(id=p.get("next_task",max((t["id"] for t in p["tasks"]),default=0)+1),source=seq,who=who,title=reason,state="待接受"))
+            p["tasks"].append(dict(id=p.get("next_task",max((t["id"] for t in p["tasks"]),default=0)+1),source=seq,who=who,title=reason,state="待接受",**fields))
+            flow.lock_task(p,p["tasks"][-1])
+            if p.get("auto_round")==seq and who!=key and p["tasks"][-1]["state"]=="待接受" and not db.execute(
+                "SELECT 1 FROM schedules WHERE member=? UNION ALL SELECT 1 FROM turn_results WHERE room=? AND member=?",
+                (who,room,who)).fetchone():
+                from .group_turns import capacity
+                cap,used=db.execute("SELECT cap,used FROM discussions WHERE room=?",(room,)).fetchone()
+                queued=db.execute("SELECT count(*) FROM group_turns WHERE seq=? AND followup=1 AND wait_for IS NULL",(seq,)).fetchone()[0]
+                if capacity(db,seq,cap,used)-queued>1:offer(db,room,seq,who)
+            flow.changed(p)
             p["tasks"][-1]["after"]=db.execute("SELECT coalesce(max(seq),0) FROM messages WHERE room=?",(room,)).fetchone()[0]
             progress(p["tasks"][-1])
             note="分工給 "+names[who]+" · "+reason
@@ -401,6 +444,7 @@ def operate(db,room,seq,key,raw,floor=0):
         elif op=="approve" and not evidence_exists(db,room,task,floor):
             return "無法核對成果，請退回補件或交由屋主處理"
         elif op in ("return","accept"):
+            if op=="return":flow.delivery(task)
             reset_delivery(task)
             if op=="return":task["report"]=reason
         if op in ("block","submit","approve"):
@@ -410,9 +454,19 @@ def operate(db,room,seq,key,raw,floor=0):
             if op=="block":task["report"]=reason
         task["state"]={"accept":"執行中","progress":"執行中","block":"受阻","submit":"待驗收","approve":"已完成","return":"執行中"}[op]
         progress(task)
+        if op in ("submit","block") and key!=p["host"]:
+            flow.signal(p,"有工作待驗收或需要協助")
+            p.pop("checkpoint",None)
+        if review:
+            p.pop("signal",None)
+            flow.assess(p,task,op=="approve")
+        else:flow.changed(p)
         note="工作 "+str(task["id"])+" "+task["state"]+" · "+reason
     else:return "不支援的操作"
-    if op in ("assign","accept","submit","approve","block","return","pause"):p["brief_dirty"]=True
+    if op in ("assign","accept","submit","approve","block","return","pause"):
+        p["brief_dirty"]=True
+        p.pop("repeat",None)
+        p.pop("warning",None)
     log(p,names[key]+" · "+note)
     save(db,room,p)
     return "已執行 · "+note
@@ -465,9 +519,10 @@ def monitor(db,room,p,row,now,transfer,returned):
     active=state=="open" and remaining>1 and settings(db,room)["mode"]!="individual"
     work=[]
     scheduled={k:due for k,due in db.execute("SELECT member,due FROM schedules WHERE room=?",(room,))}
-    blocked=p.get("owner_hold") or p.get("wait") or state=="paused"
+    blocked=p.get("request") or p.get("owner_hold") or p.get("wait") or state=="paused"
     for t in pending:
         t.setdefault("updated",now)
+        if t["state"]=="等前置":continue
         if blocked or t.get("acked") or t.get("alert"):continue
         member=t["who"]
         rev=t.get("revision",0)
@@ -507,6 +562,7 @@ def monitor(db,room,p,row,now,transfer,returned):
     for t in work:
         t.update(notified=t.get("revision",0),notified_at=now)
         t.pop("unavailable",None)
+    p.pop("signal",None)
     p["notices"]=p.get("notices",0)+1
     p["spent"]=p.get("spent",0)+1
     reason="、".join(str(t["id"])+" "+t["state"] for t in work)
@@ -518,6 +574,7 @@ def tick(db,states):
     defer=set()
     for room,data in db.execute("SELECT room,data FROM chairs").fetchall():
         p=json.loads(data)
+        if p.get("closed"):continue
         ready=available(db,room,states)
         failed={key for key,status in db.execute("""SELECT member,status FROM turn_results
             JOIN round_control USING(room,seq) WHERE room=? AND state='open'""",(room,))
@@ -534,12 +591,13 @@ def tick(db,states):
             host=p["deputy"] if p["deputy"] in ready else secrets.choice(ready)
             deputy=next((k for k in ready if k!=host),"")
             initial=not p["host"]
+            if not initial:flow.score(p,p["host"],"failures")
             appoint(p,host,deputy,"推舉中" if initial and deputy else "代理" if not initial else "正式")
             if initial:p["electors"]=ready
             p["brief_dirty"]=True
             log(p,"主持交接給 "+roster(db,room)[host])
             changed=True
-        if p["phase"]=="推舉中" and p["host"] in ready:
+        if p["phase"]=="推舉中" and p["host"] in ready and not p.get("owner_hold"):
             if finish_ballot(p,roster(db,room),now):changed=True
         row=db.execute("""SELECT seq,state,cap-used FROM discussions JOIN round_control USING(room,seq)
                           WHERE room=?""",(room,)).fetchone()
@@ -559,6 +617,12 @@ def tick(db,states):
                 changed=True
                 state="open"
             row=seq,state,row[2]
-        if monitor(db,room,p,row,now,changed,returned):defer.add(row[0])
+        if row and row[1]=="open" and not p.get("owner_hold") and not p.get("request") and not p.get("wait"):
+            if p.get("strikes",0)>=2 and len(ready)>1 and p["phase"] not in ("指定","推舉中"):
+                flow.election(p,ready)
+                log(p,"重複討論，啟動改選")
+        wake=flow.resume(db,room,p,row,now)
+        if wake!="started" and monitor(db,room,p,row,now,changed or bool(wake),returned):defer.add(row[0])
+        if row and row[1]=="open" and (p.get("request") or p.get("checkpoint")):defer.add(row[0])
         if p!=json.loads(data):save(db,room,p)
     return defer

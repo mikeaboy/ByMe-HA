@@ -989,8 +989,15 @@ async function myReviews(){
  for(const [k,p] of Object.entries(value.projects)){
   for(const t of p.tasks){
    const data={op:'chair_config',room:k,term:p.term,goal:p.goal,review:t.id,revision:t.revision,result:t.result};
-   item(k,'待驗收',t.who,t.title,'驗收標準\n'+p.goal+'\n\n提交成果\n'+t.result+'\n\n成果原文摘錄\n'+(t.preview||'舊工作未附原文，請自行核對'),
+   item(k,'待驗收',t.who,t.title,'驗收標準\n'+p.goal+'\n'+(t.criteria||'')+'\n\n提交成果\n'+t.result+'\n\n成果原文摘錄\n'+(t.preview||'舊工作未附原文，請自行核對'),
     [['通過',{...data,accept:true}],['退回修改',{...data,accept:false}]]);
+  }
+  if(p.request){
+   const q=p.request;
+   const choices=q.options.map((label,choice)=>[q.kind==='結案'?label:'選項 '+(choice+1)+' · '+label,
+    {op:'chair_config',room:k,term:p.term,goal:p.goal,flow:'resolve',rev:p.flow_rev,key:q.key,choice}]);
+   item(k,q.kind,p.chair,q.title,[p.goal,(q.kind==='結案'?'經驗 · ':'風險 · ')+q.detail,
+    ...(q.summary||[]),'請在專案看板核對成果。選擇方案不會增加工具權限。'].join('\n'),choices);
   }
   for(const a of p.alerts||[]){
    const data={op:'chair_config',room:k,term:p.term,goal:p.goal,resolve_alert:a.key,revision:a.revision};
@@ -1076,11 +1083,16 @@ async function projectBoard(k){
  if(!term||room!==k||directory.readonly)return;
  const request=async fields=>(await api('directory',{op:'project_board',room:k,term,...fields})).value;
  let data=await request({}),page=0,query='',cursor=0,results,offset=0;
- const tabs=['進度與交接','決策、問題與驗收','摘要版本','原文搜尋','用量與異常'];
+ const tabs=['進度與交接','決策、問題與驗收','摘要版本','原文搜尋','用量與異常','團隊與專案'];
  const valid=()=>room===k&&sheet.open&&directory.projects?.[k]?.term===term;
  const jump=n=>button('查看原文',()=>afterMessageSheet(k,()=>jumpToMessage(n,'')),'soft');
  const text=s=>el('p','',s);
  const stamp=t=>t?at(t).toLocaleString('zh-TW',{hour12:false}):'舊版';
+ async function configure(flow,fields={}){
+  await change({op:'chair_config',room:k,term,goal:data.goal,flow,rev:data.flow.rev,...fields});
+  if(!valid()){if(room===k&&sheet.open)closeSheet();return}
+  data=await request({});if(valid())render()
+ }
  async function update(fields,tab){
   data=await request({revision:data.revision,...fields});offset=0;
   if(valid()){page=tab;render();toast('已儲存')}
@@ -1111,19 +1123,32 @@ async function projectBoard(k){
   nav.onchange=()=>{page=Number(nav.value);render()};
   const rows=[div('chat-mode',nav)];
   if(page===0){
+   if(data.flow)rows.push(el('strong','',data.flow.health.join(' · ')));
    rows.push(el('strong','',data.goal),text('專案 · '+(data.project_state||'未提供')+'　討論 · '+(data.discussion_state||'未提供')),text('主持人 · '+data.chair),text(data.waiting?'等待 · '+data.waiting:'目前沒有主持人設定的等待'),
     el('strong','',data.stale?'摘要待更新，請以工作紀錄為準':'目前進度'),text(data.brief?.text||'尚無摘要'));
    const active=data.tasks.filter(t=>t.state!=='已完成');
    rows.push(el('strong','','進行中的工作 · '+active.length));
    for(const t of active){
-    rows.push(text(t.who+' · '+t.state+' · '+t.title+(t.result?'｜'+t.result:'')));
+    rows.push(text('工作 '+t.id+' · '+t.who+' · '+t.state+' · '+t.title+(t.result?'｜'+t.result:'')));
+    if(data.flow&&['待接受','等前置'].includes(t.state))rows.push(button('工作規劃',()=>{
+     const stage=field('里程碑',40),criteria=field('驗收條件',200),deps=field('前置工作編號，以逗號分隔',160);
+     stage.value=t.milestone||'';criteria.value=t.criteria||'';deps.value=(t.depends||[]).join(',');
+     box('工作規劃',text(t.title),stage,criteria,deps,button('儲存',()=>{
+      const depends=deps.value.split(/[,，]/).filter(i=>i.trim()).map(Number);
+      if(!depends.every(Number.isSafeInteger))throw Error('請輸入工作編號');
+      return configure('plan',{id:t.id,revision:t.revision,depends,...(stage.value.trim()?{milestone:stage.value.trim()}:{}),...(criteria.value.trim()?{criteria:criteria.value.trim()}:{})})
+     },'primary'),button('取消',render,'soft'))
+    },'soft'));
+    if(t.milestone)rows.push(text('里程碑 · '+t.milestone));
+    if(t.depends?.length)rows.push(text('前置工作 · '+t.depends.join('、')));
+    if(t.criteria)rows.push(text('驗收 · '+t.criteria));
     if(t.updated)rows.push(text('更新 '+stamp(t.updated)+(t.percent!=null?' · '+t.percent+'%':'')+(t.eta?' · 預計 '+stamp(t.eta):'')));
     if(t.report)rows.push(text(t.report));
     if(t.evidence)rows.push(jump(t.evidence));
    }
    rows.push(el('strong','','最近交接與操作'),...data.history.slice().reverse().map(x=>el('p','hint',x)));
    rows.push(el('strong','','已完成工作'));
-   for(const t of data.archive){rows.push(text(t.who+' · '+t.title+'｜'+t.result));if(t.evidence)rows.push(jump(t.evidence))}
+   for(const t of data.archive){rows.push(text(t.who+' · '+t.title+'｜'+t.result));if(t.evidence)rows.push(jump(t.evidence));for(const v of t.versions||[])rows.push(text('前版 '+v.version+' · '+v.result))}
    if(offset)rows.push(button('上一頁',()=>archived(offset-20),'soft'));
    if(data.more)rows.push(button('下一頁',()=>archived(offset+20),'soft'));
   }else if(page===1){
@@ -1151,6 +1176,42 @@ async function projectBoard(k){
    }
    if(cursor)rows.push(button('回最新',()=>find(0),'soft'));
    if(results?.before)rows.push(button('更早訊息',()=>find(results.before),'soft'));
+  }else if(page===5){
+   const f=data.flow;
+   if(!f)rows.push(text('請更新 HA Server 至 dev.107'));
+   else{
+    const strong=s=>el('strong','',s);
+    rows.push(strong(f.health[0]),text(f.health[1]));
+    if(f.closed){
+     rows.push(strong('結案報告'),text(f.closed.report),text(stamp(f.closed.at)),
+      button('重新開啟專案',()=>confirmAction('重新開啟？','保留原工作、經驗與歷史，不自動啟用延續。',()=>configure('reopen')),'soft'));
+    }else{
+     const limit=el('select');limit.setAttribute('aria-label','專案延續次數');
+     for(let i=0;i<=6;i++)limit.add(new Option(i?'剩餘 '+i+' 次':'關閉延續',i,false,i===f.budget));
+     rows.push(strong('跨回合延續'),text('每次最多 3 則，會使用 AI 額度。手動停止後不會重開。'),limit,
+      button('儲存延續設定',()=>configure('budget',{limit:Number(limit.value)}),'soft'));
+     if(f.checkpoint)rows.push(text('預定檢查 · '+stamp(f.checkpoint.at)+' · '+f.checkpoint.reason),
+      button('取消檢查',()=>configure('cancel_check'),'soft'));
+     if(f.request)rows.push(button('前往我的審核',myReviews,'primary'));
+    }
+    rows.push(strong('里程碑 · 已驗收／全部'));
+    for(const [label,[done,left]] of Object.entries(f.milestones))rows.push(text(label+' · '+done+' / '+(done+left)));
+    if(!Object.keys(f.milestones).length)rows.push(text('尚無工作'));
+    rows.push(strong('分工與主持紀錄'),text('負載統計進行中的工作。能力備註不授權工具。'));
+    for(const r of f.team){
+     const details=el('details','',el('summary','',(r.match?'能力符合 · ':'')+r.who+' · '+(r.ready?'可參與':'暫不可用')+' · 負載 '+r.load),
+      text(r.skills||'未填寫能力'),text('交付通過 '+r.success+' · 退回 '+r.returned+' · 主持驗收 '+r.led+' · 異常 '+r.failures));
+     if(!f.closed)details.append(button('編輯能力備註',()=>edit('能力備註',r.skills,120,t=>configure('profile',{member:r.member,text:t})),'soft'));
+     rows.push(details);
+    }
+    if(!f.closed)rows.push(button('發起主持人改選',()=>confirmAction('重新推舉？','會重設本次選票，保留原工作。',()=>configure('elect')),'soft'));
+    rows.push(strong('交接與決策'),text(f.handoff||'尚無交接'));
+    for(const d of f.decisions.slice().reverse())rows.push(text(d.text));
+    rows.push(strong('交付清單 · '+f.summary.count+' 項已驗收'),text('到進度與交接查看各項成果。'));
+    for(const c of f.summary.criteria)rows.push(text('驗收 · '+c));
+    for(const c of f.summary.issues)rows.push(text('未決 · '+c));
+    for(const lesson of f.lessons)rows.push(text('經驗 · '+lesson));
+   }
   }else{
    rows.push(el('p','hint','本群最近 500 次讀取或領取的文字量。未含附件，模型 Token 用量未知。'));
    for(const s of data.stats)rows.push(el('strong','',s.who+' · '+s.mode+' · '+s.count+' 次'),
