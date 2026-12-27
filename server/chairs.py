@@ -61,6 +61,24 @@ def configure(db,room,body,states):
     p=load(db,room)
     if body.get("term","")!=(p["term"] if p else ""):
         raise ValueError("主持已變更，請重新開啟設定。")
+    if "resolve_alert" in body:
+        key=body["resolve_alert"]
+        task=next((t for t in (p or {}).get("tasks",[]) if t.get("alert",{}).get("key")==key and key),None)
+        if not task or not check_version(task,body):raise ValueError("提醒已變更，請重新整理")
+        if type(body.get("refill",False)) is not bool:raise ValueError("無效的提醒設定")
+        if body.get("refill") is True:
+            if task["alert"].get("code")!="limit":raise ValueError("請重新整理提醒")
+            if p.get("spent",0)<PROJECT_LIMIT:raise ValueError("目前不需補充提醒")
+            p["spent"]=0
+            for t in p["tasks"]:
+                if t.get("alert",{}).get("code")=="limit":t.pop("alert")
+            log(p,"屋主補充六次專案提醒")
+        else:
+            task.pop("alert")
+            task["acked"]=True
+            log(p,"屋主已知悉工作 "+str(task["id"])+" 的異常，未重新派工")
+        save(db,room,p)
+        return
     if body.get("review") is not None:
         if not p or type(body["review"]) is not int:raise ValueError("請重新整理。")
         task=next((t for t in p["tasks"] if t["id"]==body["review"]),None)
@@ -83,6 +101,9 @@ def configure(db,room,body,states):
         return
     if p and goal.strip()!=p["goal"]:
         p.pop("brief",None)
+        p["spent"]=0
+        for t in p["tasks"]:
+            if t.get("alert",{}).get("code")=="limit":t.pop("alert")
         p["revision"]=p.get("revision",0)+1
         for note in p.get("notes",[]):note["closed"]=True
     ready=available(db,room,states)
@@ -141,7 +162,9 @@ def work_fields(db,room,task,preview):
 def snapshot(db,room,p,preview=False):
     names=roster(db,room)
     name=lambda k:names.get(k,"未指定")
-    return dict(project_state=project_state(p),goal=p["goal"],term=p["term"],host=p["host"] if p["host"] in names else "",
+    alerts=[dict(t["alert"],who=name(t["who"]),title=t["title"],state=t["state"],revision=t.get("revision",0),
+                 report=t.get("report",""),refill=t["alert"]["code"]=="limit" and p.get("spent",0)>=PROJECT_LIMIT) for t in p["tasks"] if t.get("alert")]
+    return dict(alerts=alerts,remaining_reminders=max(0,PROJECT_LIMIT-p.get("spent",0)),project_state=project_state(p),goal=p["goal"],term=p["term"],host=p["host"] if p["host"] in names else "",
                 chair=name(p["host"]),phase=p["phase"],deputy=name(p["deputy"]),
                 waiting=(p.get("wait") or {}).get("reason",""),history=p["history"],
                 until={"work":"工作回報","owner":"屋主發言","online":"成員上線"}.get((p.get("wait") or {}).get("until"),""),
@@ -201,6 +224,7 @@ def prompt(db,room,seq,mid,floor=0):
     host=row[0]==p["host"]
     p=memory.scope(db,room,p,floor,row[0],host)
     data=snapshot(db,room,p)
+    data.pop("alerts",None)
     data["records"]=memory.facts(p,host)
     if host:
         data["progress"]=[dict(id=t["id"],state=t["state"],minutes=max(0,int((time.time()-t.get("updated",time.time()))/60)))
@@ -243,6 +267,7 @@ def summary_context(db,room,floor=0):
     if not p:return ""
     p=memory.scope(db,room,p,floor,None,True)
     data=snapshot(db,room,p)
+    data.pop("alerts",None)
     facts={k:data[k] for k in ("goal","chair","tasks")}
     facts["records"]=memory.facts(p,True)
     return ("對照討論目標說明達成程度，區分已驗收、待驗收與受阻工作，列出下一步及負責人。"
@@ -412,50 +437,80 @@ def offer(db,room,seq,key):
 
 
 def progress(task):
+    for k in ("notified","notified_at","unavailable","alert","acked"):
+        task.pop(k,None)
     task["updated"]=time.time()
     task["revision"]=task.get("revision",0)+1
 
 
-def supervise(db,room,seq,p,now,remaining):
-    """Run inside settle's write transaction. Never replay failed deliveries."""
+PROJECT_LIMIT=6
+
+
+def escalate(p,t,reason,code="attention"):
+    # Acknowledgement applies only to this version. Never restart external work.
+    if t.get("alert") or t.get("acked") or t["state"]=="待驗收":return
+    t["alert"]=dict(key=secrets.token_hex(12),reason=reason,code=code)
+    log(p,"需要屋主確認 · "+t["title"][:60]+" · "+reason)
+
+
+def monitor(db,room,p,row,now,transfer,returned):
+    """Reconcile the persisted project even between rounds. Only dispatch in an open round."""
     from .directory import settings
-    host=p["host"]
-    if p.get("owner_hold") or p.get("wait") or settings(db,room)["mode"]=="individual":
-        return False
-    if db.execute("SELECT 1 FROM schedules WHERE seq=?",(seq,)).fetchone():
-        p.pop("idle_since",None)
-        return False
-    if db.execute("SELECT 1 FROM group_turns WHERE seq=? AND (deadline IS NULL OR deadline>0)",(seq,)).fetchone():
-        p.pop("idle_since",None)
-        return False
-    if remaining<=1:return False
+    from .group_turns import capacity
+    seq,state,remaining=row or (None,"missing",0)
     if p.get("watch_round")!=seq:
-        p.update(watch_round=seq,idle_since=now,notices=0)
-    idle=now-p.setdefault("idle_since",now)
+        p.update(watch_round=seq,notices=0)
     pending=[t for t in p["tasks"] if t["state"]!="已完成"]
-    for t in pending:t.setdefault("updated",now)
-    urgent=[t for t in pending if t["state"] in ("待驗收","受阻") and t["who"]!=host
-            and t.get("notified")!=t.get("revision",0)]
-    overdue=[t for t in pending if t["state"] in ("待接受","執行中")
-             and now>=max(t["updated"]+300,t.get("eta",0)) and t.get("notified")!=t.get("revision",0)]
-    if p["notices"]>=3:return False
-    if not urgent and not overdue:
-        if p["tasks"] and not pending:return False
-        if pending and all(t["state"]=="待驗收" and t["who"]==host for t in pending):return False
-        if pending and all(t["state"] in ("待接受","執行中") for t in pending):
-            return any(t.get("notified")!=t.get("revision",0) for t in pending)
-        if p["notices"] or not p.get("goal"):return False
-        if idle<60:return True
-    if host not in p["ready"] or db.execute(
-            "SELECT 1 FROM turn_results WHERE seq=? AND member=?",(seq,host)).fetchone():
-        return idle<65
-    if db.execute("SELECT 1 FROM schedules WHERE member=? UNION ALL SELECT 1 FROM group_turns WHERE member=? AND (deadline IS NULL OR deadline>0)",(host,host)).fetchone():
-        return idle<65
-    if not offer(db,room,seq,host):return idle<65
-    for t in urgent+overdue:t["notified"]=t.get("revision",0)
-    p["notices"]+=1
-    reason="有成果或阻礙待確認" if urgent else "工作超過五分鐘未更新" if overdue else "討論停滯，請核對目標與下一步"
-    log(p,"喚醒主持人 · "+reason)
+    host=p["host"]
+    active=state=="open" and remaining>1 and settings(db,room)["mode"]!="individual"
+    work=[]
+    scheduled={k:due for k,due in db.execute("SELECT member,due FROM schedules WHERE room=?",(room,))}
+    blocked=p.get("owner_hold") or p.get("wait") or state=="paused"
+    for t in pending:
+        t.setdefault("updated",now)
+        if blocked or t.get("acked") or t.get("alert"):continue
+        member=t["who"]
+        rev=t.get("revision",0)
+        if t["state"]=="待驗收" and member==host:continue
+        if t.get("notified")==rev:
+            if now-t.setdefault("notified_at",now)>=300:
+                escalate(p,t,"提醒後五分鐘仍未更新，請確認是否仍在執行")
+            continue
+        if t["state"] in ("待接受","執行中"):
+            due=max(t["updated"]+300,t.get("eta",0))
+            if scheduled.get(member) and now<scheduled[member]:continue
+            if now<due and not (active and member in returned and t["state"]=="待接受"):continue
+        if not active:
+            escalate(p,t,"目前沒有可用的討論回合或額度，請確認進度後回群聊")
+        elif p.get("spent",0)>=PROJECT_LIMIT:
+            escalate(p,t,"專案自動提醒已用完","limit")
+        elif p.get("notices",0)>=3:
+            escalate(p,t,"本輪提醒已達上限，請確認進度")
+        else:
+            work.append(t)
+    if blocked or not active:return False
+    if not work and not transfer:
+        return any(t["state"] in ("待接受","執行中") and not t.get("alert") and not t.get("acked")
+                   and t.get("notified")!=t.get("revision",0) for t in pending)
+    if p.get("spent",0)>=PROJECT_LIMIT or p.get("notices",0)>=3:return False
+    # A scheduled peer does not consume a reply slot or block another task.
+    busy=db.execute("""SELECT 1 FROM schedules WHERE member=? UNION ALL SELECT 1 FROM group_turns
+              WHERE member=? AND (deadline IS NULL OR deadline>0)""",(host,host)).fetchone()
+    failed=db.execute("SELECT 1 FROM turn_results WHERE seq=? AND member=?",(seq,host)).fetchone()
+    slots=min(remaining-1,capacity(db,seq,remaining,0))-db.execute("""SELECT count(*) FROM group_turns
+            WHERE seq=? AND followup=1 AND wait_for IS NULL AND (deadline IS NULL OR deadline>0)""",(seq,)).fetchone()[0]
+    if host not in p["ready"] or busy or failed or slots<=0 or not offer(db,room,seq,host):
+        for t in work:
+            if now-t.setdefault("unavailable",now)>=300:
+                escalate(p,t,"主持人暫時無法接手，請確認連線、等待狀態及額度")
+        return any(not t.get("alert") for t in work)
+    for t in work:
+        t.update(notified=t.get("revision",0),notified_at=now)
+        t.pop("unavailable",None)
+    p["notices"]=p.get("notices",0)+1
+    p["spent"]=p.get("spent",0)+1
+    reason="、".join(str(t["id"])+" "+t["state"] for t in work)
+    if work:log(p,"喚醒主持人 · "+reason)
     return True
 
 
@@ -468,6 +523,7 @@ def tick(db,states):
             JOIN round_control USING(room,seq) WHERE room=? AND state='open'""",(room,))
             if "逾時" in status or "派送失敗" in status}
         ready=[k for k in ready if k not in failed]
+        returned=set(ready)-set(p.get("ready",ready))
         p["ready"]=ready
         now=time.time()
         changed=False
@@ -502,9 +558,7 @@ def tick(db,states):
                 else:log(p,"等待的成員已上線")
                 changed=True
                 state="open"
-            if changed and state=="open" and p["host"] in ready:
-                if row[2]>1 and not db.execute("SELECT 1 FROM schedules WHERE member=?",(p["host"],)).fetchone():
-                    offer(db,room,seq,p["host"])
-            if state=="open" and supervise(db,room,seq,p,now,row[2]):defer.add(seq)
+            row=seq,state,row[2]
+        if monitor(db,room,p,row,now,changed,returned):defer.add(row[0])
         if p!=json.loads(data):save(db,room,p)
     return defer

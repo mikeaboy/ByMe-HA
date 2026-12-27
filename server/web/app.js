@@ -992,6 +992,12 @@ async function myReviews(){
    item(k,'待驗收',t.who,t.title,'驗收標準\n'+p.goal+'\n\n提交成果\n'+t.result+'\n\n成果原文摘錄\n'+(t.preview||'舊工作未附原文，請自行核對'),
     [['通過',{...data,accept:true}],['退回修改',{...data,accept:false}]]);
   }
+  for(const a of p.alerts||[]){
+   const data={op:'chair_config',room:k,term:p.term,goal:p.goal,resolve_alert:a.key,revision:a.revision};
+   const options=[['已知悉',data]];
+   if(a.refill)options.push(['補充 6 次提醒',{...data,refill:true}]);
+   item(k,'工作異常',a.who,a.title,[a.state,a.reason,a.report,'請先確認原工作是否仍在執行。已知悉只會關閉本次提醒，不會重派工作。',a.refill?'補充後可能使用 AI 額度，仍受每輪上限限制。':''].filter(Boolean).join('\n'),options);
+  }
   if(p.until==='屋主發言')item(k,'待回覆',p.chair,p.waiting||'主持人等待你發言','討論目標\n'+p.goal);
  }
  for(const {room:k,id,event,title,note} of value.tasks){
@@ -1175,6 +1181,7 @@ function chairPanel(k){
   return save({goal:area.value.trim(),host:picker.value});
  }),el('p','hint','儲存後傳送群聊訊息開始。更改目標保留工作，封存決策並清除目前摘要。')];
  if(p){
+  if(p.remaining_reminders!=null)rows.push(el('p','hint','專案自動提醒剩餘 '+p.remaining_reminders+' 次'));
   rows.unshift(button('專案看板',()=>projectBoard(k),'soft'),el('p','',p.phase+' · '+p.chair+'　副主持 '+p.deputy));
   if(p.waiting)rows.push(el('p','',p.waiting+' · 等待'+p.until),button('改為屋主暫停',async()=>{
    await change({op:'discussion_pause',room:k,seq:directory.live[k].round_seq});closeSheet();

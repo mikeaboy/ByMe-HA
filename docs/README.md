@@ -24,3 +24,7 @@
 ## 0.8.0-dev.105 · 專案進度與成果驗收
 
 專案看板回傳 project_state 和 discussion_state。工作 revision 隨操作遞增，舊資料由 0 起算。TEAM 的 accept、progress、block、submit、approve、return 需附 id 及 revision。progress 另填整數 percent（0–99 遞增）和 minutes（1–1440）以及 reason，eta 為伺服器換算的 Unix 秒。submit 以 evidence 指定群內原文序號，必須晚於指派及先前退回的成果。chair_config 驗收需帶 term、review、revision、result、accept。reviews 可回傳成果摘錄 preview。這些操作不授予額外工具權限。
+
+## 0.8.0-dev.106 · 專案監控與異常提醒
+
+chairs JSON 在原有交易中保存專案 spent、回合 notices 及工作的 notified_at、alert、acked。工作版本更新時清除舊提醒。目錄 projects 提供 remaining_reminders 及 alerts，reviews 包含待處理異常。屋主以 chair_config 附 room、term、goal、resolve_alert（該提醒 key）和工作 revision 確認，僅 limit 類型可另附 refill=true，失效請求須重新查核。提醒次數與聊天額度獨立，不自動重發失敗事件。

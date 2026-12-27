@@ -1650,12 +1650,12 @@ class ChairTests(unittest.TestCase):
     def quiet(self):
         with self.db:self.db.execute("DELETE FROM group_turns")
 
-    def test_idle_once_and_budget(self):
+    def test_idle_without_new_progress_does_not_spend(self):
         self.setup_team()
         self.quiet()
         self.assertFalse(self.watch_tick())
         self.assertFalse(self.watch_tick(58))
-        self.assertEqual(self.watch_tick(61),[(self.key,)])
+        self.assertFalse(self.watch_tick(61))
         self.quiet()
         self.assertFalse(self.watch_tick(180))
 
@@ -1792,3 +1792,91 @@ class ChairTests(unittest.TestCase):
         with self.db:self.db.execute("UPDATE messages SET room=? WHERE seq=?",(self.key,n))
         self.assertIn("原文",self.work(self.other,"submit",id=1,revision=2,evidence=n))
         self.assertEqual(self.project()["tasks"][0]["state"],"執行中")
+
+    def test_closed_project_recovery_and_ack(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.action("end")
+        with closing(sqlite3.connect(self.path)) as db:
+            group_turns.install(db)
+            with db,patch("time.time",return_value=time.time()+310):
+                group_turns.settle(db,{k:"online" for k in self.tokens})
+        alert=self.d.change(dict(op="reviews"))["projects"][self.room]["alerts"][0]
+        self.assertEqual(self.d.snapshot()["review_count"],1)
+        self.assertFalse(self.watch_tick(610))
+        req=dict(op="chair_config",room=self.room,term=self.term,goal="完成短片",
+                 resolve_alert=alert["key"],revision=alert["revision"])
+        self.d.change(req)
+        with self.assertRaises(ValueError):self.d.change(req)
+        self.assertFalse(self.watch_tick(920))
+        self.assertEqual(self.d.snapshot()["review_count"],0)
+        self.assertEqual(self.project()["tasks"][0]["state"],"待接受")
+
+    def test_scheduled_peer_does_not_block_other_work(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="A")
+        self.answer(self.other,'[[WAIT:{"kind":"timer","minutes":30,"reason":"等候"}]]')
+        with self.db:self.db.execute("DELETE FROM group_turns WHERE member=?",(self.key,))
+        self.assertCountEqual(self.watch_tick(310),[(self.key,),(self.other,)])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM schedules").fetchone()[0],1)
+        self.assertEqual(self.project()["remaining_reminders"],5)
+
+    def test_durable_reminder_and_escalation(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.quiet()
+        self.assertEqual(self.watch_tick(301),[(self.key,)])
+        self.quiet()
+        with closing(sqlite3.connect(self.path)) as db:
+            group_turns.install(db)
+            with db,patch("time.time",return_value=time.time()+610):
+                group_turns.settle(db,{k:"online" for k in self.tokens})
+        self.assertEqual(self.project()["remaining_reminders"],5)
+        self.assertEqual(len(self.project()["alerts"]),1)
+        self.assertFalse(self.watch_tick(620))
+        self.assertIn("已執行",self.work(self.other,"accept",id=1,revision=1))
+        self.assertFalse(self.project()["alerts"])
+
+    def test_project_limit_requires_owner_refill(self):
+        from server import chairs
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.quiet()
+        with self.db:
+            p=chairs.load(self.db,self.room)
+            p["spent"]=6
+            chairs.save(self.db,self.room,p)
+        self.assertFalse(self.watch_tick(305))
+        a=self.project()["alerts"][0]
+        self.assertTrue(a["refill"])
+        self.d.change(dict(op="chair_config",goal="完成短片",room=self.room,term=self.term,
+                           resolve_alert=a["key"],revision=a["revision"],refill=True))
+        self.assertEqual(self.watch_tick(315),[(self.key,)])
+        self.assertEqual(self.project()["remaining_reminders"],5)
+
+    def test_reconnected_assignee_only_once(self):
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.quiet()
+        with self.db:group_turns.settle(self.db,{self.key:"online"})
+        self.assertEqual(self.watch_tick(),[(self.key,)])
+        self.quiet()
+        with self.db:group_turns.settle(self.db,{self.key:"online"})
+        self.assertFalse(self.watch_tick())
+
+    def test_coalesce_work_across_monitor_restart(self):
+        from server import chairs
+        self.setup_team()
+        self.do(self.key,"assign",member="B")
+        self.quiet()
+        with self.db:
+            p=chairs.load(self.db,self.room)
+            p["tasks"].append(dict(p["tasks"][0],id=2,title="另一工作"))
+            chairs.save(self.db,self.room,p)
+        self.assertEqual(self.watch_tick(320),[(self.key,)])
+        self.assertEqual(self.project()["remaining_reminders"],5)
+        with closing(sqlite3.connect(self.path)) as db,db:
+            group_turns.install(db)
+            group_turns.settle(db,{k:"online" for k in self.tokens})
+            self.assertEqual(db.execute("SELECT count(*) FROM group_turns").fetchone()[0],1)
+        self.assertEqual(self.project()["remaining_reminders"],5)

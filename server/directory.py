@@ -103,7 +103,7 @@ class Directory:
                 describe(db,live,groups)
             from . import chairs
             projects={k:chairs.snapshot(db,k,p) for k in groups if (p:=chairs.load(db,k))}
-            review_count=waiting_count+sum((p["until"]=="屋主發言")+sum(t["state"]=="待驗收" for t in p["tasks"]) for p in projects.values())
+            review_count=waiting_count+sum(len(p["alerts"])+(p["until"]=="屋主發言")+sum(t["state"]=="待驗收" for t in p["tasks"]) for p in projects.values())
             return dict(review_count=review_count,projects=projects,codex_supported=bool(self.links),identity_invites=bool(self.links),cli_providers=providers,sources=sources,source_notes=notes,agy_rooms=cli,agy_private=private_only,resident_center=True,modes={room:settings(db,room) for room in groups},chat_only=restricted,rules=rules,reads=self.read_positions(),rooms=rooms, cards=cards, groups=groups, pending=pending, presence=presence, live=live)
 
     def restrict(self,room,enabled):
@@ -172,8 +172,8 @@ class Directory:
                     if not project:continue
                     p=chairs.snapshot(db,room,project,preview=True)
                     p["tasks"]=[t for t in p["tasks"] if t["state"]=="待驗收"]
-                    if p["tasks"] or p["until"]=="屋主發言":
-                        projects[room]={k:p[k] for k in ("goal","term","chair","until","waiting","tasks")}
+                    if p["tasks"] or p["alerts"] or p["until"]=="屋主發言":
+                        projects[room]={k:p[k] for k in ("goal","term","chair","until","waiting","tasks","alerts","remaining_reminders")}
                 db.row_factory=sqlite3.Row
                 pending=[dict(r) for r in db.execute("""SELECT room,id,event,title,note FROM assignments
                          WHERE state='waiting' ORDER BY updated DESC""")
