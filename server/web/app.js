@@ -516,6 +516,14 @@ function signal(){
   const last=sheet.querySelector('.cli-replied');
   if(last&&info)last.textContent=info.replied?at(info.replied).toLocaleString('zh-TW',{hour12:false}):'尚無紀錄';
  }
+ const pending=head.querySelector('.review-action');
+ if(pending){
+  const action=pendingAction(room);
+  pending.hidden=!action;
+  pending.style.display=action?'':'none';
+  const title=action+' · 查看與處理 ›';
+  if(pending.textContent!==title){pending.textContent=title;pending.setAttribute('aria-label',title)}
+ }
  const live=head.querySelector('.live-status');
  if(live){
   const text=activityLine(room);
@@ -662,6 +670,15 @@ async function subscriptionHelp(){
    await change({op:'disconnect_subscription',room:k});closeSheet();
   }),'danger'));
 }
+function pendingAction(k){
+ if(humanOnly||directory.readonly)return '';
+ const p=directory.projects?.[k];
+ if(p?.request)return '待你決定';
+ if(p?.tasks?.some(t=>t.state==='待驗收'))return '待你驗收';
+ if(directory.live?.[k]?.label==='等待授權')return '待你授權';
+ if(p?.until==='屋主發言')return '等你回覆';
+ return p?.alerts?.length?'工作異常':'';
+}
 function item(k,last){
  const b=button(name(k),()=>openRoom(k),'item');b.replaceChildren();
  const meta=isGroup(k)?(directory.groups[k]?.length||0)+' 位成員':residentState(k);
@@ -669,7 +686,7 @@ function item(k,last){
  const count=unread(k);
  const busy=['處理中','已讀取','等待讀取','派送中'].includes(directory.live?.[k]?.label);
  b.append(avatar(k),div('grow',div('flex',el('strong','truncate',name(k)),presence(k),el('time','',stamp)),
-   div('flex',el('small','grow truncate',sourcePrefix(k)+((busy&&activityLine(k,true))||(last&&caption(last.body))||(directory.cards[k]?directory.cards[k].greeting||'尚無訊息':meta))),count?el('span','badge',String(count)):'')));
+   div('flex',el('small','grow truncate',pendingAction(k)||sourcePrefix(k)+((busy&&activityLine(k,true))||(last&&caption(last.body))||(directory.cards[k]?directory.cards[k].greeting||'尚無訊息':meta))),count?el('span','badge',String(count)):'')));
  return b;
 }
 function empty(text,desc){return div('empty',icon('chat'),el('strong','',text),el('p','',desc))}
@@ -959,13 +976,13 @@ function groupForm(){
  title.oninput=count;count();
  box('發起群聊',title,config.panel,limit,el('p','caption','群規 · 選填，之後可修改'),area,el('p','hint','至少選一位住戶。其他住戶不會加入，已配對的個人裝置會同步此群組。'),list,submit);
 }
-async function myReviews(){
+async function myReviews(focus=null){
  if(humanOnly||directory.readonly)return;
  const loading=el('p','hint','正在讀取待辦…');
  box('我的審核',loading);
  const {value}=await api('directory',{op:'reviews'});
  if(!sheet.open||!loading.isConnected)return;
- const rows=[];
+ const rows=[];let first=null,priority=Infinity;
  function item(k,kind,who,title,body,actions=[]){
   const label=value.rooms[k]===who?who:value.rooms[k]+' · '+who;
   const detail=()=>{
@@ -981,9 +998,11 @@ async function myReviews(){
     },data.op==='task_cancel'?'danger':'primary');
     box(text+'？',el('strong','',label),el('p','',title),el('p','hint',body),el('p','hint',warning),submit,button('返回',detail,'soft'));
    },data.op==='task_cancel'?'danger':'primary'));
-   box(kind,el('strong','',label),el('p','',title),el('p','hint',body),...controls,
-    button('前往聊天室',()=>openRoom(k),'soft'),button('返回我的審核',myReviews,'soft'));
+   box(kind==='待回覆'?'請在聊天室回覆':kind,el('strong','',label),el('p','',title),el('p','hint',body),...controls,
+    button(kind==='待回覆'?'回到聊天回覆':'前往聊天室',()=>room===k?closeSheet():openRoom(k),'soft'),button('返回我的審核',myReviews,'soft'));
   };
+  const rank=({'決策':0,'結案':0,'待驗收':1,'待授權':2,'待回覆':3})[kind]??4;
+  if(k===focus&&rank<priority){first=detail;priority=rank}
   rows.push(button(kind+' · '+label+' · '+title.slice(0,64),detail,'soft'));
  }
  for(const [k,p] of Object.entries(value.projects)){
@@ -1011,6 +1030,7 @@ async function myReviews(){
   item(k,'待授權',value.rooms[k],title,'請求內容\n'+note,[
    ['僅同意這次',{op:'task_approve',room:k,id,event}],['取消整項任務',{op:'task_cancel',room:k,id,event}]]);
  }
+ if(first)return first();
  box('我的審核 · '+rows.length,button('重新整理',myReviews,'soft'),...(rows.length?rows:[el('p','hint','目前沒有待處理的項目。')]));
 }
 
@@ -1265,35 +1285,39 @@ function details(){
  if(directory.readonly)return box(name(k),searchButton,...stats,el('p','hint','僅供閱覽'),el('p','',group?(directory.rules?.[k]||'未設定群規'):(card?.core||'')),...(group?directory.groups[k].map(id=>div('flex',el('span','grow',name(id)),memberBadge(id))):[]));
  const content=[searchButton,div('flex',avatar(k),el('strong','',name(k))),directory.cards[k]?presence(k):el('p','hint',residentState(k))];
  if(group){
-  content.push(...stats,button("目標與主持人",()=>chairPanel(k),"soft"));
+  content.splice(1);
+  content.push(el('strong','','專案'),button('目標與主持人',()=>chairPanel(k),'soft'));
+  if(directory.projects?.[k])content.push(button('專案看板',()=>projectBoard(k),'soft'));
+  content.push(el('strong','','討論'),button('等待與排程',()=>schedules(k),'soft'));
   const current=directory.live?.[k];
   if(current?.round_seq&&!['ended','done'].includes(current.discussion_state)){
    const action=(id,title,detail)=>button(title,()=>confirmAction(title+'？',detail,async()=>{
     await change({op:'discussion_'+id,room:k,seq:current.round_seq});
     closeSheet();toast('已送出「'+title+'」');
    }),id==='end'?'danger':'soft');
-   content.push(button('更多討論操作',()=>box('討論操作',el('p','hint',current.discussion_status),
-    button('等待與排程',()=>schedules(k),'soft'),
+   content.push(
     action('continue','繼續討論','從目前進度繼續，沿用剩餘額度。'),
     action('summary','整理結論','停止其他待回覆事件，由一位住戶整理後結束，占一則額度。'),
-    action('end','結束討論','停止本輪回覆與重新加入。')),'soft'));
+    action('end','結束討論','停止本輪回覆與重新加入。'));
   }
   const previous=directory.rules?.[k]||'',area=ruleArea(previous);
   const config=modePanel(k);
-  content.push(config.panel,el('p','caption','群規'),el('p','hint','僅套用本群。清空後儲存即可取消，異動會留在群內紀錄。'),area,
+  const settings=[config.panel,el('p','caption','群規'),el('p','hint','僅套用本群。清空後儲存即可取消，異動會留在群內紀錄。'),area,
    div('flex',button('清空',()=>{area.value='';area.focus()},'soft'),button('儲存群規',async()=>{
     await change({op:'group_rules',...config.data(),room:k,previous,rules:area.value.trim()});
     closeSheet();toast('已儲存群規');
-   },'primary')));
+   },'primary'))];
   const limit=field('留空使用線上人數 × 5',4);
   limit.inputMode='numeric';limit.value=directory.live?.[k]?.limit??'';
-  content.push(el('p','caption','全群 AI 回覆上限'),el('p','hint','留空為線上人數 × 5，填 0 暫停。'),limit,
+  settings.push(el('p','caption','全群 AI 回覆上限'),el('p','hint','留空為線上人數 × 5，填 0 暫停。'),limit,
    button('儲存上限',async()=>{
     const value=limit.value.trim();
     if(value&&(!/^[0-9]{1,4}$/.test(value)||Number(value)>1000))throw Error('請填 0 到 1000 的整數，或留空');
     await change({op:'group_limit',room:k,limit:value?Number(value):null});
     closeSheet();toast('已儲存群組回覆上限');
    },'soft'));
+  content.push(button('群規與回覆上限',()=>box('群規與回覆上限',...settings,button('返回',details,'soft')),'soft'),
+   el('strong','','成員與統計'),...stats);
   const members=directory.groups[k]||[];
   if(k!=='group:room'){
    const candidates=people().filter(id=>!members.includes(id));
@@ -1370,9 +1394,9 @@ function pauseControl(k){
 function groupNote(k){
  const n=(directory.groups[k]||[]).filter(id=>directory.presence?.[id]==='online'&&!directory.agy_private?.includes(id)).length;
  const state=directory.live?.[k]||{};
- if(state.limit===0)return '已暫停 AI 回覆 · 點群名設定'+roundStats(k,true);
+ if(state.limit===0)return '已暫停 AI 回覆 · 點群名設定';
  const project=directory.projects?.[k];
- return (project?'主持 '+project.chair+' · ':'')+(state.discussion_status?state.discussion_status+' · ':'')+(modes[directory.modes?.[k]?.mode]||'群聊')+' · '+n+' 位線上 · '+(state.limit==null?'自動':'固定')+'上限 · 已回覆 '+(state.used??0)+' / '+(state.cap??state.limit??n*5)+roundStats(k,true);
+ return (project?'主持 '+project.chair+' · ':'')+(state.discussion_status?state.discussion_status+' · ':'')+n+' 位線上 · 回覆 '+(state.used??0)+' / '+(state.cap??state.limit??n*5);
 }
 function mentionToken(input){
  const end=input.selectionStart;
@@ -1445,6 +1469,10 @@ function openRoom(k,restoring=false){
  title.replaceChildren(div('flex',el('strong','truncate',name(k)),presence(k)),el('small','signal'));
  head.replaceChildren(div('flex',button('返回',back,'circle','back'),avatar(k,true),title,button('查看資料',details,'circle','info')));
  head.append(el('small','live-status'));
+ if(!directory.readonly&&!humanOnly&&!human(k)){
+  const pending=button('',()=>myReviews(k),'review-action primary');
+  pending.hidden=true;head.append(pending);
+ }
  signal();main.replaceChildren(el('section'));
  if(isGroup(k)){head.append(el('small','group-note',groupNote(k)));pauseControl(k)}
  if(directory.readonly){

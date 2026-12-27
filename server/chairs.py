@@ -272,7 +272,7 @@ def prompt(db,room,seq,mid,floor=0):
                 '最後另起一行 [[TEAM:{"term":"'+p["term"]+'","op":"accept","id":1,"revision":1,"reason":"說明"}]]。'
                 '投票時 op 為 vote、member 填姓名，不需 id。'+json.dumps(data,ensure_ascii=False)+"\n")
     return (protocol+'assign 可附 milestone、criteria、depends（已存在的前置工作 id 陣列），獨立工作可平行。依 skills_load 能力與負載分工。'
-        '主持用 check 加 minutes（5–1440）安排一次檢查，decide 加 options（2–4 選項）、risk（風險）請屋主決定，close 加 lesson（經驗）提出結案，reason 分別寫理由、問題或結案報告。待屋主決定勿重複發言。'
+        '主持用 check 加 minutes（5–1440）安排一次檢查，decide 加 options（2–4 選項）、risk（風險）請屋主決定，close 加 lesson（經驗）提出結案，reason 分別寫理由、問題或結案報告。需要屋主選擇或同意時務必送出 decide，不可只用文字說正在等候，缺資料時用 pause 配合 owner 並寫明需要的資料。決策不授予工具權限。待屋主決定勿重複發言。'
         '目標討論。主持人掌握成員狀態、實際能力和工作進度，推進目標，記錄成果、阻礙與下一步。'
         'progress.minutes 是各工作未更新的分鐘數。先核對待驗收與受阻工作，五分鐘無進展請確認原因或協調支援。沒有新進度勿重複發言，明確說明等待條件或整理結論。'
         '推舉中由臨時主持人先帶領討論，成員依能力、負載和成果說明理由並投票，可自薦。'
